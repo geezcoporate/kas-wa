@@ -1,0 +1,6 @@
+{
+  "name": "KasWA — Bot Pencatatan Keuangan WhatsApp",
+  "description": "Bot pencatatan keuangan WhatsApp berbasis Baileys dengan Google Gemini NLP, OCR foto struk, SQLite + Drizzle ORM, ekspor CSV/Excel, rekap otomatis 21:00 WIB, dan Web Dashboard analitik.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,18 @@
+services:
+  kaswa:
+    build: .
+    container_name: kaswa-finance-bot
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - TZ=Asia/Jakarta
+      - DATABASE_PATH=/app/data/kaswa.db
+      - AUTH_SESSION_DIR=/app/auth_session
+      - WHATSAPP_AUTO_CONNECT=true
+    volumes:
+      - ./data:/app/data
+      - ./auth_session:/app/auth_session

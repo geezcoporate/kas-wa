@@ -1,4 +1,25 @@
 export type TransactionType = 'INCOME' | 'EXPENSE';
+export type UserRole = 'SUPERADMIN' | 'USER';
+
+export interface AuthUser {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+  whatsappPhone: string;
+  emailVerified: boolean;
+  createdAt: string;
+}
+
+export interface AdminUserRow extends AuthUser {
+  transactionCount: number;
+}
+
+export interface AuthStatusResponse {
+  hasSuperadmin: boolean;
+  envSuperadminConfigured: boolean;
+  smtpConfigured: boolean;
+}
 
 export interface TransactionItem {
   id: number;

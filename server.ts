@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import { isGeminiConfigured } from './src/ai/geminiClient.ts';
@@ -21,6 +21,25 @@ import {
   listTransactions,
   updateRuntimeSettings,
 } from './src/db/repository.ts';
+import {
+  adminCreateUser,
+  adminDeleteUser,
+  adminUpdateUser,
+  authenticateBearerToken,
+  AuthError,
+  bootstrapFirstSuperadmin,
+  hasAnySuperadmin,
+  isEnvSuperadminConfigured,
+  listAllUsers,
+  loginWithPassword,
+  registerUser,
+  resendVerificationEmail,
+  revokeSessionToken,
+  syncEnvSuperadmin,
+  verifyEmailToken,
+  type PublicUser,
+} from './src/services/authService.ts';
+import { isSmtpConfigured } from './src/services/emailService.ts';
 import { generateMonthlyCsv, generateMonthlyXlsx } from './src/services/exportService.ts';
 import { getDailyRecap, getMonthlyRecap } from './src/services/financeService.ts';
 import { recapScheduler } from './src/services/schedulerService.ts';
@@ -29,8 +48,57 @@ import { whatsappManager } from './src/whatsapp/baileysManager.ts';
 
 const log = createChildLogger('server');
 
+interface AuthenticatedRequest extends Request {
+  user?: PublicUser;
+  bearerToken?: string;
+}
+
+const registerSchema = z.object({
+  name: z.string().trim().min(2, 'Nama minimal 2 karakter').max(100),
+  email: z.string().trim().email('Format email tidak valid').max(160),
+  password: z.string().min(6, 'Password minimal 6 karakter').max(128),
+  whatsappPhone: z.string().trim().min(8, 'Nomor WhatsApp minimal 8 digit').max(32),
+});
+
+const bootstrapAdminSchema = z.object({
+  name: z.string().trim().min(2).max(100).default('Superadmin KasWA'),
+  email: z.string().trim().email('Format email tidak valid').max(160),
+  password: z.string().min(6, 'Password minimal 6 karakter').max(128),
+  whatsappPhone: z.string().trim().max(32).optional(),
+});
+
+const loginSchema = z.object({
+  email: z.string().trim().email('Format email tidak valid').max(160),
+  password: z.string().min(1, 'Password wajib diisi').max(128),
+});
+
+const verifyEmailSchema = z.object({
+  token: z.string().trim().min(16).max(256),
+});
+
+const resendVerifySchema = z.object({
+  email: z.string().trim().email('Format email tidak valid').max(160),
+});
+
+const adminCreateUserSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  email: z.string().trim().email().max(160),
+  password: z.string().min(6).max(128),
+  role: z.enum(['SUPERADMIN', 'USER']).default('USER'),
+  whatsappPhone: z.string().trim().max(32).optional(),
+  emailVerified: z.boolean().default(true),
+});
+
+const adminUpdateUserSchema = z.object({
+  name: z.string().trim().min(2).max(100).optional(),
+  role: z.enum(['SUPERADMIN', 'USER']).optional(),
+  whatsappPhone: z.string().trim().max(32).optional(),
+  emailVerified: z.boolean().optional(),
+  password: z.string().min(6).max(128).optional(),
+});
+
 const manualTxSchema = z.object({
-  userPhone: z.string().min(6).max(32),
+  userPhone: z.string().max(32).optional(),
   type: z.enum(['INCOME', 'EXPENSE']),
   amount: z.coerce.number().int().positive().max(1_000_000_000_000),
   category: z.string().trim().min(1).max(60),
@@ -40,7 +108,7 @@ const manualTxSchema = z.object({
 });
 
 const simulatorSendSchema = z.object({
-  userPhone: z.string().min(6).max(32),
+  userPhone: z.string().max(32).optional(),
   text: z.string().max(2000).optional().default(''),
   imageBase64: z.string().max(12_000_000).optional(),
   imageMimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).optional(),
@@ -60,11 +128,50 @@ const updateSettingsSchema = z.object({
   parserMode: z.enum(['local', 'gemini']).optional(),
 });
 
-function sanitizeUserPhoneQuery(raw: unknown): string {
-  if (typeof raw !== 'string' || !raw.trim() || raw.trim().toUpperCase() === 'ALL') {
+function extractBearerToken(req: Request): string {
+  const header = req.headers.authorization ?? '';
+  if (!header.startsWith('Bearer ')) return '';
+  return header.slice(7).trim();
+}
+
+function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const token = extractBearerToken(req);
+  const user = authenticateBearerToken(token);
+  if (!user) {
+    res.status(401).json({ error: 'Sesi login diperlukan atau telah berakhir. Silakan login kembali.' });
+    return;
+  }
+  req.user = user;
+  req.bearerToken = token;
+  next();
+}
+
+function requireSuperadmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  if (!req.user || req.user.role !== 'SUPERADMIN') {
+    res.status(403).json({ error: 'Akses ditolak. Fitur ini khusus Superadmin.' });
+    return;
+  }
+  next();
+}
+
+function resolveAppBaseUrl(req: Request): string {
+  const configured = env.APP_URL?.trim();
+  if (configured && configured !== 'MY_APP_URL' && /^https?:\/\//i.test(configured)) {
+    return configured.replace(/\/+$/, '');
+  }
+  const proto = req.protocol === 'https' ? 'https' : 'http';
+  const host = req.get('host') || `localhost:${env.PORT}`;
+  return `${proto}://${host}`;
+}
+
+function resolveAuthorizedPhoneScope(user: PublicUser, rawRequested: unknown): string {
+  if (user.role !== 'SUPERADMIN') {
+    return user.whatsappPhone || '__NO_PHONE__';
+  }
+  if (typeof rawRequested !== 'string' || !rawRequested.trim() || rawRequested.trim().toUpperCase() === 'ALL') {
     return 'ALL';
   }
-  return normalizePhoneNumber(raw) || 'ALL';
+  return normalizePhoneNumber(rawRequested) || 'ALL';
 }
 
 function sanitizeMonthQuery(raw: unknown): string {
@@ -74,15 +181,138 @@ function sanitizeMonthQuery(raw: unknown): string {
   return getMonthKeyInTimezone(new Date());
 }
 
+function handleAuthError(res: Response, err: unknown, fallbackMessage: string) {
+  if (err instanceof AuthError) {
+    res.status(err.statusCode).json({ error: err.message, code: err.code });
+    return;
+  }
+  log.error({ err }, fallbackMessage);
+  res.status(500).json({ error: fallbackMessage });
+}
+
 async function createApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '12mb' }));
 
-  // 1. Overview & Analytics
-  app.get('/api/overview', (req, res) => {
+  // =========================================================================
+  // PUBLIC AUTH ROUTES
+  // =========================================================================
+
+  app.get('/api/auth/status', (_req, res) => {
+    res.json({
+      hasSuperadmin: hasAnySuperadmin(),
+      envSuperadminConfigured: isEnvSuperadminConfigured(),
+      smtpConfigured: isSmtpConfigured(),
+    });
+  });
+
+  app.post('/api/auth/bootstrap-superadmin', (req, res) => {
     try {
-      const userPhone = sanitizeUserPhoneQuery(req.query.userPhone);
+      const parsed = bootstrapAdminSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Data akun Superadmin tidak valid.' });
+        return;
+      }
+      const result = bootstrapFirstSuperadmin(parsed.data);
+      res.status(201).json(result);
+    } catch (err) {
+      handleAuthError(res, err, 'Gagal membuat akun Superadmin pertama.');
+    }
+  });
+
+  app.post('/api/auth/register', async (req, res) => {
+    try {
+      const parsed = registerSchema.safeParse(req.body);
+      if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0]?.message || 'Data registrasi tidak valid.';
+        res.status(400).json({ error: firstIssue });
+        return;
+      }
+      const result = await registerUser({
+        ...parsed.data,
+        appBaseUrl: resolveAppBaseUrl(req),
+      });
+      res.status(201).json({
+        user: result.user,
+        message:
+          'Registrasi berhasil! Silakan cek inbox atau folder spam email Anda untuk mengonfirmasi akun sebelum login.',
+      });
+    } catch (err) {
+      handleAuthError(res, err, 'Gagal memproses registrasi akun.');
+    }
+  });
+
+  app.post('/api/auth/verify-email', (req, res) => {
+    try {
+      const parsed = verifyEmailSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Token konfirmasi email tidak valid.' });
+        return;
+      }
+      const user = verifyEmailToken(parsed.data.token);
+      res.json({
+        verified: true,
+        user,
+        message: 'Email berhasil dikonfirmasi! Akun Anda kini aktif dan siap login.',
+      });
+    } catch (err) {
+      handleAuthError(res, err, 'Gagal memverifikasi email.');
+    }
+  });
+
+  app.post('/api/auth/resend-verification', async (req, res) => {
+    try {
+      const parsed = resendVerifySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Format email tidak valid.' });
+        return;
+      }
+      await resendVerificationEmail(parsed.data.email, resolveAppBaseUrl(req));
+      res.json({
+        sent: true,
+        message:
+          'Jika email terdaftar dan belum terverifikasi, tautan konfirmasi baru telah dikirim ke inbox Anda.',
+      });
+    } catch (err) {
+      handleAuthError(res, err, 'Gagal mengirim ulang email konfirmasi.');
+    }
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    try {
+      const parsed = loginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Email dan password wajib diisi dengan benar.' });
+        return;
+      }
+      const result = loginWithPassword(parsed.data.email, parsed.data.password);
+      res.json(result);
+    } catch (err) {
+      handleAuthError(res, err, 'Gagal login ke akun Anda.');
+    }
+  });
+
+  app.post('/api/auth/logout', (req: AuthenticatedRequest, res) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      revokeSessionToken(token);
+    }
+    res.json({ loggedOut: true });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json({ user: req.user });
+  });
+
+  // =========================================================================
+  // PROTECTED USER & SUPERADMIN FINANCIAL ROUTES
+  // =========================================================================
+
+  app.get('/api/overview', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const user = req.user!;
+      const userPhone = resolveAuthorizedPhoneScope(user, req.query.userPhone);
       const monthKey = sanitizeMonthQuery(req.query.month);
 
       const monthlyRecap = getMonthlyRecap(userPhone, monthKey);
@@ -95,7 +325,7 @@ async function createApp() {
         monthlyRecap,
         dailyRecap,
         recentTransactions,
-        users: getDistinctUsers(),
+        users: user.role === 'SUPERADMIN' ? getDistinctUsers() : user.whatsappPhone ? [user.whatsappPhone] : [],
         categories: getDistinctCategories(userPhone),
         totalTransactions: countTransactions(userPhone),
         geminiConfigured: isGeminiConfigured(),
@@ -109,10 +339,10 @@ async function createApp() {
     }
   });
 
-  // 2. Transactions CRUD
-  app.get('/api/transactions', (req, res) => {
+  app.get('/api/transactions', requireAuth, (req: AuthenticatedRequest, res) => {
     try {
-      const userPhone = sanitizeUserPhoneQuery(req.query.userPhone);
+      const user = req.user!;
+      const userPhone = resolveAuthorizedPhoneScope(user, req.query.userPhone);
       const type =
         req.query.type === 'INCOME' || req.query.type === 'EXPENSE'
           ? req.query.type
@@ -152,8 +382,9 @@ async function createApp() {
     }
   });
 
-  app.post('/api/transactions', (req, res) => {
+  app.post('/api/transactions', requireAuth, (req: AuthenticatedRequest, res) => {
     try {
+      const user = req.user!;
       const parsed = manualTxSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -164,6 +395,18 @@ async function createApp() {
       }
 
       const d = parsed.data;
+      const targetPhone =
+        user.role === 'SUPERADMIN'
+          ? normalizePhoneNumber(d.userPhone || user.whatsappPhone || '6281234567890')
+          : user.whatsappPhone;
+
+      if (!targetPhone) {
+        res.status(400).json({
+          error: 'Akun Anda belum memiliki nomor WhatsApp terdaftar. Hubungi Superadmin untuk melengkapinya.',
+        });
+        return;
+      }
+
       const normalizedDate = d.transactionDate
         ? /^\d{4}-\d{2}-\d{2}$/.test(d.transactionDate)
           ? `${d.transactionDate}T12:00:00+07:00`
@@ -171,7 +414,8 @@ async function createApp() {
         : toWibIsoString(new Date());
 
       const created = createTransaction({
-        userPhone: normalizePhoneNumber(d.userPhone),
+        userId: user.role === 'USER' ? user.id : undefined,
+        userPhone: targetPhone,
         type: d.type,
         amount: d.amount,
         category: d.category,
@@ -187,8 +431,9 @@ async function createApp() {
     }
   });
 
-  app.delete('/api/transactions/:id', (req, res) => {
+  app.delete('/api/transactions/:id', requireAuth, (req: AuthenticatedRequest, res) => {
     try {
+      const user = req.user!;
       const id = Number.parseInt(req.params.id, 10);
       if (!Number.isInteger(id) || id <= 0) {
         res.status(400).json({ error: 'ID transaksi tidak valid.' });
@@ -196,11 +441,13 @@ async function createApp() {
       }
 
       const scopedPhone =
-        typeof req.query.userPhone === 'string' &&
-        req.query.userPhone.trim() &&
-        req.query.userPhone !== 'ALL'
-          ? normalizePhoneNumber(req.query.userPhone)
-          : undefined;
+        user.role === 'SUPERADMIN'
+          ? typeof req.query.userPhone === 'string' &&
+            req.query.userPhone.trim() &&
+            req.query.userPhone !== 'ALL'
+            ? normalizePhoneNumber(req.query.userPhone)
+            : undefined
+          : user.whatsappPhone || '__NO_PHONE__';
 
       const deleted = deleteTransactionById(id, scopedPhone);
       if (!deleted) {
@@ -215,11 +462,11 @@ async function createApp() {
     }
   });
 
-  // 3. Export CSV & Excel (.xlsx)
-  app.get('/api/export', async (req, res) => {
+  app.get('/api/export', requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
+      const user = req.user!;
       const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
-      const userPhone = sanitizeUserPhoneQuery(req.query.userPhone);
+      const userPhone = resolveAuthorizedPhoneScope(user, req.query.userPhone);
       const monthKey = sanitizeMonthQuery(req.query.month);
 
       const exported =
@@ -239,14 +486,19 @@ async function createApp() {
     }
   });
 
-  // 4. WhatsApp Chat & Receipt OCR Simulator (uses shared core bot engine)
-  app.get('/api/simulator/messages', (req, res) => {
+  // Simulator (strictly scoped to own WhatsApp phone for regular USER)
+  app.get('/api/simulator/messages', requireAuth, (req: AuthenticatedRequest, res) => {
     try {
-      const userPhone = normalizePhoneNumber(
-        typeof req.query.userPhone === 'string' && req.query.userPhone !== 'ALL'
-          ? req.query.userPhone
-          : getDistinctUsers()[0] || '6281234567890'
-      );
+      const user = req.user!;
+      const userPhone =
+        user.role === 'SUPERADMIN'
+          ? normalizePhoneNumber(
+              typeof req.query.userPhone === 'string' && req.query.userPhone !== 'ALL'
+                ? req.query.userPhone
+                : user.whatsappPhone || getDistinctUsers()[0] || '6281234567890'
+            )
+          : user.whatsappPhone || '__NO_PHONE__';
+
       const messages = getSimulatorMessages(userPhone);
       res.json({ userPhone, messages });
     } catch (err) {
@@ -255,8 +507,9 @@ async function createApp() {
     }
   });
 
-  app.post('/api/simulator/send', async (req, res) => {
+  app.post('/api/simulator/send', requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
+      const user = req.user!;
       const parsed = simulatorSendSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: 'Input pesan simulator tidak valid.' });
@@ -264,7 +517,17 @@ async function createApp() {
       }
 
       const { userPhone, text, imageBase64, imageMimeType, imageName } = parsed.data;
-      const normalizedPhone = normalizePhoneNumber(userPhone) || '6281234567890';
+      const normalizedPhone =
+        user.role === 'SUPERADMIN'
+          ? normalizePhoneNumber(userPhone || user.whatsappPhone || '6281234567890')
+          : user.whatsappPhone;
+
+      if (!normalizedPhone) {
+        res.status(400).json({
+          error: 'Akun Anda belum terhubung dengan nomor WhatsApp.',
+        });
+        return;
+      }
 
       let imageBuffer: Buffer | undefined;
       if (imageBase64 && imageMimeType) {
@@ -296,7 +559,7 @@ async function createApp() {
         text,
         imageBuffer,
         imageMimeType,
-        bypassWhitelist: true, // Simulator allows previewing any selected user phone cleanly
+        bypassWhitelist: true,
       });
 
       const currentMonth = getMonthKeyInTimezone(new Date());
@@ -325,11 +588,17 @@ async function createApp() {
     }
   });
 
-  app.delete('/api/simulator/messages', (req, res) => {
+  app.delete('/api/simulator/messages', requireAuth, (req: AuthenticatedRequest, res) => {
     try {
-      const userPhone = normalizePhoneNumber(
-        typeof req.query.userPhone === 'string' ? req.query.userPhone : '6281234567890'
-      );
+      const user = req.user!;
+      const userPhone =
+        user.role === 'SUPERADMIN'
+          ? normalizePhoneNumber(
+              typeof req.query.userPhone === 'string'
+                ? req.query.userPhone
+                : user.whatsappPhone || '6281234567890'
+            )
+          : user.whatsappPhone || '__NO_PHONE__';
       clearSimulatorMessages(userPhone);
       res.json({ cleared: true });
     } catch (err) {
@@ -338,16 +607,20 @@ async function createApp() {
     }
   });
 
-  // 5. WhatsApp Baileys Control Routes
-  app.get('/api/whatsapp/status', (_req, res) => {
+  // =========================================================================
+  // SUPERADMIN-ONLY ROUTES (WhatsApp Baileys, Global Settings, Cron, Users)
+  // =========================================================================
+
+  app.get('/api/whatsapp/status', requireAuth, requireSuperadmin, (_req, res) => {
     res.json({
       whatsapp: whatsappManager.getStatus(),
       scheduler: recapScheduler.getStatus(),
       geminiConfigured: isGeminiConfigured(),
+      smtpConfigured: isSmtpConfigured(),
     });
   });
 
-  app.post('/api/whatsapp/connect', async (req, res) => {
+  app.post('/api/whatsapp/connect', requireAuth, requireSuperadmin, async (req, res) => {
     try {
       const parsed = whatsappConnectSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -366,25 +639,24 @@ async function createApp() {
     }
   });
 
-  app.post('/api/whatsapp/disconnect', async (_req, res) => {
+  app.post('/api/whatsapp/disconnect', requireAuth, requireSuperadmin, async (_req, res) => {
     const status = await whatsappManager.disconnect();
     res.json({ whatsapp: status });
   });
 
-  app.post('/api/whatsapp/logout', async (_req, res) => {
+  app.post('/api/whatsapp/logout', requireAuth, requireSuperadmin, async (_req, res) => {
     const status = await whatsappManager.logout();
     res.json({ whatsapp: status });
   });
 
-  // 6. Settings & Cron Scheduler
-  app.get('/api/settings', (_req, res) => {
+  app.get('/api/settings', requireAuth, requireSuperadmin, (_req, res) => {
     res.json({
       settings: getRuntimeSettings(),
       scheduler: recapScheduler.getStatus(),
     });
   });
 
-  app.patch('/api/settings', (req, res) => {
+  app.patch('/api/settings', requireAuth, requireSuperadmin, (req, res) => {
     try {
       const parsed = updateSettingsSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -404,7 +676,7 @@ async function createApp() {
     }
   });
 
-  app.post('/api/scheduler/trigger', async (req, res) => {
+  app.post('/api/scheduler/trigger', requireAuth, requireSuperadmin, async (req, res) => {
     try {
       const targetPhone =
         typeof req.body?.userPhone === 'string' && req.body.userPhone !== 'ALL'
@@ -415,6 +687,66 @@ async function createApp() {
     } catch (err) {
       log.error({ err }, 'POST /api/scheduler/trigger failed');
       res.status(500).json({ error: 'Gagal mengirim rekap harian.' });
+    }
+  });
+
+  // Superadmin User Management
+  app.get('/api/admin/users', requireAuth, requireSuperadmin, (_req, res) => {
+    try {
+      const usersList = listAllUsers().map((u) => ({
+        ...u,
+        transactionCount: u.whatsappPhone ? countTransactions(u.whatsappPhone) : 0,
+      }));
+      res.json({ users: usersList });
+    } catch (err) {
+      handleAuthError(res, err, 'Gagal memuat daftar pengguna.');
+    }
+  });
+
+  app.post('/api/admin/users', requireAuth, requireSuperadmin, (req, res) => {
+    try {
+      const parsed = adminCreateUserSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Data pengguna baru tidak valid.' });
+        return;
+      }
+      const created = adminCreateUser(parsed.data);
+      res.status(201).json({ user: created });
+    } catch (err) {
+      handleAuthError(res, err, 'Gagal menambahkan pengguna.');
+    }
+  });
+
+  app.patch('/api/admin/users/:id', requireAuth, requireSuperadmin, (req, res) => {
+    try {
+      const userId = Number.parseInt(req.params.id, 10);
+      if (!Number.isInteger(userId) || userId <= 0) {
+        res.status(400).json({ error: 'ID pengguna tidak valid.' });
+        return;
+      }
+      const parsed = adminUpdateUserSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Pembaruan data pengguna tidak valid.' });
+        return;
+      }
+      const updated = adminUpdateUser(userId, parsed.data);
+      res.json({ user: updated });
+    } catch (err) {
+      handleAuthError(res, err, 'Gagal memperbarui pengguna.');
+    }
+  });
+
+  app.delete('/api/admin/users/:id', requireAuth, requireSuperadmin, (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = Number.parseInt(req.params.id, 10);
+      if (!Number.isInteger(userId) || userId <= 0) {
+        res.status(400).json({ error: 'ID pengguna tidak valid.' });
+        return;
+      }
+      const deleted = adminDeleteUser(userId, req.user!.id);
+      res.json({ deleted });
+    } catch (err) {
+      handleAuthError(res, err, 'Gagal menghapus pengguna.');
     }
   });
 
@@ -439,6 +771,7 @@ async function createApp() {
 }
 
 async function startServer() {
+  syncEnvSuperadmin();
   const app = await createApp();
   recapScheduler.startOrRefresh();
 
@@ -456,6 +789,7 @@ async function startServer() {
         port: env.PORT,
         nodeEnv: env.NODE_ENV,
         autoConnectWhatsApp: env.WHATSAPP_AUTO_CONNECT || hasSavedSession,
+        smtpConfigured: isSmtpConfigured(),
       },
       `KasWA Server & Dashboard listening on http://0.0.0.0:${env.PORT}`
     );

@@ -5,6 +5,7 @@ import {
   db,
   simulatorMessages,
   transactions,
+  users,
   type NewTransactionRecord,
   type SimulatorMessageRecord,
   type TransactionRecord,
@@ -39,9 +40,22 @@ export function createTransaction(
   const nowIso = input.createdAt ?? new Date().toISOString();
   const normalizedPhone = normalizePhoneNumber(input.userPhone) || input.userPhone;
 
+  let resolvedUserId = input.userId ?? null;
+  if (resolvedUserId === null && normalizedPhone) {
+    const matchedUser = db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.whatsappPhone, normalizedPhone))
+      .get();
+    if (matchedUser) {
+      resolvedUserId = matchedUser.id;
+    }
+  }
+
   const inserted = db
     .insert(transactions)
     .values({
+      userId: resolvedUserId,
       userPhone: normalizedPhone,
       type: input.type,
       amount: Math.round(input.amount),
@@ -145,6 +159,16 @@ export function getDistinctUsers(): string[] {
     .all();
 
   const merged = new Set<string>(rows.map((r) => r.userPhone));
+
+  const registeredPhones = db
+    .select({ whatsappPhone: users.whatsappPhone })
+    .from(users)
+    .where(eq(users.emailVerified, true))
+    .all();
+  for (const row of registeredPhones) {
+    if (row.whatsappPhone) merged.add(row.whatsappPhone);
+  }
+
   const settings = getRuntimeSettings();
   for (const num of settings.allowedNumbers) {
     merged.add(num);
@@ -257,6 +281,17 @@ export function updateRuntimeSettings(
 export function isPhoneAllowed(phone: string): boolean {
   const normalized = normalizePhoneNumber(phone);
   if (!normalized) return false;
+
+  // Email-verified registered users are automatically authorized to record via WhatsApp
+  const verifiedUser = db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.whatsappPhone, normalized), eq(users.emailVerified, true)))
+    .get();
+  if (verifiedUser) {
+    return true;
+  }
+
   const settings = getRuntimeSettings();
   if (settings.allowedNumbers.length === 0) {
     return true;

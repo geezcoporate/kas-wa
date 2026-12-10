@@ -17,10 +17,49 @@ export const sqlite = new Database(env.DATABASE_PATH);
 sqlite.pragma('journal_mode = WAL');
 sqlite.pragma('foreign_keys = ON');
 
-// Idempotent schema bootstrap so SQLite works immediately without manual migrations
+// Idempotent schema bootstrap so existing & fresh SQLite DBs upgrade cleanly without losing data
 sqlite.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'USER' CHECK(role IN ('SUPERADMIN', 'USER')),
+    whatsapp_phone TEXT NOT NULL DEFAULT '',
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+  CREATE INDEX IF NOT EXISTS idx_users_whatsapp_phone ON users(whatsapp_phone);
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+  CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
+
+  CREATE TABLE IF NOT EXISTS email_verification_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_email_tokens_user_id ON email_verification_tokens(user_id);
+  CREATE INDEX IF NOT EXISTS idx_email_tokens_hash ON email_verification_tokens(token_hash);
+
   CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
     user_phone TEXT NOT NULL,
     type TEXT NOT NULL CHECK(type IN ('INCOME', 'EXPENSE')),
     amount INTEGER NOT NULL CHECK(amount > 0),
@@ -55,6 +94,16 @@ sqlite.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_simulator_user_phone ON simulator_messages(user_phone);
 `);
+
+// Safe online column migration for pre-existing VPS databases created before auth was added
+const txColumns = sqlite
+  .prepare("PRAGMA table_info('transactions')")
+  .all() as Array<{ name: string }>;
+if (!txColumns.some((col) => col.name === 'user_id')) {
+  sqlite.exec('ALTER TABLE transactions ADD COLUMN user_id INTEGER;');
+  log.info('Migrated transactions table: added user_id column');
+}
+sqlite.exec('CREATE INDEX IF NOT EXISTS idx_transactions_user_id ON transactions(user_id);');
 
 log.info({ databasePath: env.DATABASE_PATH }, 'SQLite database initialized');
 

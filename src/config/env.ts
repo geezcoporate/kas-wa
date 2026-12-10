@@ -25,6 +25,15 @@ const envSchema = z.object({
   DAILY_RECAP_CRON: z.string().default('0 21 * * *'),
   TIMEZONE: z.string().default('Asia/Jakarta'),
   PARSER_MODE: z.enum(['local', 'gemini']).default('gemini'),
+  SMTP_HOST: z.string().optional().default(''),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: booleanFromEnv.default(false),
+  SMTP_USER: z.string().optional().default(''),
+  SMTP_PASS: z.string().optional().default(''),
+  SMTP_FROM: z.string().optional().default(''),
+  SUPERADMIN_NAME: z.string().optional().default('Superadmin KasWA'),
+  SUPERADMIN_EMAIL: z.string().optional().default(''),
+  SUPERADMIN_PASSWORD: z.string().optional().default(''),
   LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),

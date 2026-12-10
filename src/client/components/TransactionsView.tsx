@@ -2,6 +2,7 @@ import { Download, Plus, Search, Trash2, X } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import {
   api,
+  downloadAuthenticatedFile,
   formatDateShort,
   formatPhoneLabel,
   formatRupiahClient,
@@ -15,6 +16,7 @@ interface TransactionsViewProps {
   users: string[];
   onMonthChange: (month: string) => void;
   onDataMutated: () => void;
+  isSuperadmin: boolean;
 }
 
 const CATEGORY_PRESETS = [
@@ -39,6 +41,7 @@ export function TransactionsView({
   users,
   onMonthChange,
   onDataMutated,
+  isSuperadmin,
 }: TransactionsViewProps) {
   const [items, setItems] = useState<TransactionItem[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
@@ -170,17 +173,28 @@ export function TransactionsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <a
-            href={getExportDownloadUrl({
-              format: 'csv',
-              userPhone: selectedUser,
-              month: selectedMonth,
-            })}
+          <button
+            type="button"
+            onClick={async () => {
+              setError(null);
+              try {
+                await downloadAuthenticatedFile(
+                  getExportDownloadUrl({
+                    format: 'csv',
+                    userPhone: selectedUser,
+                    month: selectedMonth,
+                  }),
+                  `KasWA_Transaksi_${selectedMonth}.csv`
+                );
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Gagal mengunduh CSV.');
+              }
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             Unduh CSV
-          </a>
+          </button>
           <button
             type="button"
             onClick={() => setShowAddForm((v) => !v)}
@@ -289,12 +303,18 @@ export function TransactionsView({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex items-center gap-2 text-xs text-slate-600">
               <span>Akun WA:</span>
-              <input
-                type="text"
-                value={formPhone}
-                onChange={(e) => setFormPhone(e.target.value)}
-                className="h-8 px-2.5 font-mono text-xs bg-slate-50 border border-slate-200 rounded-md w-40"
-              />
+              {isSuperadmin ? (
+                <input
+                  type="text"
+                  value={formPhone}
+                  onChange={(e) => setFormPhone(e.target.value)}
+                  className="h-8 px-2.5 font-mono text-xs bg-slate-50 border border-slate-200 rounded-md w-40"
+                />
+              ) : (
+                <span className="font-mono tabular-nums text-slate-800">
+                  {formatPhoneLabel(selectedUser)}
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <button

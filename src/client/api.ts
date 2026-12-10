@@ -1,24 +1,86 @@
 import type {
+  AdminUserRow,
+  AuthStatusResponse,
+  AuthUser,
   OverviewResponse,
   RuntimeBotSettings,
   SchedulerStatus,
   SimulatorMessage,
   TransactionItem,
   TransactionType,
+  UserRole,
   WhatsAppStatusSnapshot,
 } from './types.ts';
 
+// Kept strictly in JS memory (never persisted to localStorage/sessionStorage)
+let inMemoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+  inMemoryAuthToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((init?.headers as Record<string, string>) ?? {}),
+  };
+
+  if (inMemoryAuthToken) {
+    headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+  }
+
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers,
   });
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Permintaan gagal (${res.status})`);
+    throw new ApiError(data.error || `Permintaan gagal (${res.status})`, res.status, data.code);
   }
   return data as T;
+}
+
+export async function downloadAuthenticatedFile(url: string, fallbackFileName: string) {
+  const headers: Record<string, string> = {};
+  if (inMemoryAuthToken) {
+    headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+  }
+
+  const res = await fetch(url, { headers });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(errBody.error || `Gagal mengunduh file (${res.status})`);
+  }
+
+  const disposition = res.headers.get('content-disposition') ?? '';
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const fileName = match?.[1] || fallbackFileName;
+
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
 }
 
 export function formatRupiahClient(amount: number): string {
@@ -58,6 +120,7 @@ export function formatTimeShort(iso: string): string {
 }
 
 export function formatPhoneLabel(phone: string): string {
+  if (!phone) return 'Belum diatur';
   if (phone === 'ALL') return 'Semua Akun';
   const digits = phone.replace(/\D/g, '');
   if (digits.startsWith('62') && digits.length >= 10) {
@@ -75,7 +138,8 @@ export function getCurrentMonthKey(): string {
     month: '2-digit',
   }).formatToParts(now);
   const y = parts.find((p) => p.type === 'year')?.value ?? String(now.getFullYear());
-  const m = parts.find((p) => p.type === 'month')?.value ?? String(now.getMonth() + 1).padStart(2, '0');
+  const m =
+    parts.find((p) => p.type === 'month')?.value ?? String(now.getMonth() + 1).padStart(2, '0');
   return `${y}-${m}`;
 }
 
@@ -93,6 +157,68 @@ export function getExportDownloadUrl(params: {
 }
 
 export const api = {
+  // Auth
+  getAuthStatus() {
+    return requestJson<AuthStatusResponse>('/api/auth/status');
+  },
+
+  bootstrapSuperadmin(payload: {
+    name: string;
+    email: string;
+    password: string;
+    whatsappPhone?: string;
+  }) {
+    return requestJson<{ user: AuthUser; token: string }>('/api/auth/bootstrap-superadmin', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  register(payload: {
+    name: string;
+    email: string;
+    password: string;
+    whatsappPhone: string;
+  }) {
+    return requestJson<{ user: AuthUser; message: string }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  verifyEmail(token: string) {
+    return requestJson<{ verified: boolean; user: AuthUser; message: string }>(
+      '/api/auth/verify-email',
+      {
+        method: 'POST',
+        body: JSON.stringify({ token }),
+      }
+    );
+  },
+
+  resendVerification(email: string) {
+    return requestJson<{ sent: boolean; message: string }>('/api/auth/resend-verification', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+
+  login(email: string, password: string) {
+    return requestJson<{ user: AuthUser; token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+  },
+
+  logout() {
+    return requestJson<{ loggedOut: boolean }>('/api/auth/logout', { method: 'POST' });
+  },
+
+  getMe() {
+    return requestJson<{ user: AuthUser }>('/api/auth/me');
+  },
+
+  // Finance
   getOverview(userPhone: string, month: string) {
     const qs = new URLSearchParams({ userPhone, month });
     return requestJson<OverviewResponse>(`/api/overview?${qs.toString()}`);
@@ -116,7 +242,7 @@ export const api = {
   },
 
   createTransaction(input: {
-    userPhone: string;
+    userPhone?: string;
     type: TransactionType;
     amount: number;
     category: string;
@@ -140,6 +266,7 @@ export const api = {
     });
   },
 
+  // Simulator
   getSimulatorMessages(userPhone: string) {
     return requestJson<{ userPhone: string; messages: SimulatorMessage[] }>(
       `/api/simulator/messages?userPhone=${encodeURIComponent(userPhone)}`
@@ -147,7 +274,7 @@ export const api = {
   },
 
   sendSimulatorMessage(payload: {
-    userPhone: string;
+    userPhone?: string;
     text: string;
     imageBase64?: string;
     imageMimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
@@ -170,11 +297,13 @@ export const api = {
     );
   },
 
+  // Superadmin: WhatsApp & Settings
   getWhatsAppStatus() {
     return requestJson<{
       whatsapp: WhatsAppStatusSnapshot;
       scheduler: SchedulerStatus;
       geminiConfigured: boolean;
+      smtpConfigured: boolean;
     }>('/api/whatsapp/status');
   },
 
@@ -220,6 +349,47 @@ export const api = {
     }>('/api/scheduler/trigger', {
       method: 'POST',
       body: JSON.stringify({ userPhone }),
+    });
+  },
+
+  // Superadmin: User Management
+  getAdminUsers() {
+    return requestJson<{ users: AdminUserRow[] }>('/api/admin/users');
+  },
+
+  createAdminUser(payload: {
+    name: string;
+    email: string;
+    password: string;
+    role: UserRole;
+    whatsappPhone?: string;
+    emailVerified?: boolean;
+  }) {
+    return requestJson<{ user: AuthUser }>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateAdminUser(
+    id: number,
+    payload: Partial<{
+      name: string;
+      role: UserRole;
+      whatsappPhone: string;
+      emailVerified: boolean;
+      password: string;
+    }>
+  ) {
+    return requestJson<{ user: AuthUser }>(`/api/admin/users/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteAdminUser(id: number) {
+    return requestJson<{ deleted: AuthUser }>(`/api/admin/users/${id}`, {
+      method: 'DELETE',
     });
   },
 };

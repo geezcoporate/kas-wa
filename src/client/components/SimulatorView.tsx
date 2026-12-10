@@ -14,7 +14,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { api, formatPhoneLabel, formatTimeShort } from '../api.ts';
+import { api, downloadAuthenticatedFile, formatPhoneLabel, formatTimeShort } from '../api.ts';
 import type { SimulatorMessage } from '../types.ts';
 
 interface SimulatorViewProps {
@@ -24,6 +24,7 @@ interface SimulatorViewProps {
   onDataMutated: () => void;
   geminiConfigured: boolean;
   parserMode: 'local' | 'gemini';
+  isSuperadmin: boolean;
   onParserModeChange: (mode: 'local' | 'gemini') => Promise<void>;
 }
 
@@ -83,6 +84,7 @@ export function SimulatorView({
   onDataMutated,
   geminiConfigured,
   parserMode,
+  isSuperadmin,
   onParserModeChange,
 }: SimulatorViewProps) {
   const [messages, setMessages] = useState<SimulatorMessage[]>([]);
@@ -262,48 +264,54 @@ export function SimulatorView({
                 Pengirim simulasi: {formatPhoneLabel(activePhone)}
               </p>
             </div>
-            <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
-              <button
-                type="button"
-                disabled={switchingMode}
-                onClick={async () => {
-                  if (parserMode === 'local') return;
-                  setSwitchingMode(true);
-                  try {
-                    await onParserModeChange('local');
-                  } finally {
-                    setSwitchingMode(false);
-                  }
-                }}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  parserMode === 'local'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Tanpa LLM (Lokal)
-              </button>
-              <button
-                type="button"
-                disabled={switchingMode}
-                onClick={async () => {
-                  if (parserMode === 'gemini') return;
-                  setSwitchingMode(true);
-                  try {
-                    await onParserModeChange('gemini');
-                  } finally {
-                    setSwitchingMode(false);
-                  }
-                }}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  parserMode === 'gemini'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Gemini AI
-              </button>
-            </div>
+            {isSuperadmin ? (
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                <button
+                  type="button"
+                  disabled={switchingMode}
+                  onClick={async () => {
+                    if (parserMode === 'local') return;
+                    setSwitchingMode(true);
+                    try {
+                      await onParserModeChange('local');
+                    } finally {
+                      setSwitchingMode(false);
+                    }
+                  }}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    parserMode === 'local'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Tanpa LLM (Lokal)
+                </button>
+                <button
+                  type="button"
+                  disabled={switchingMode}
+                  onClick={async () => {
+                    if (parserMode === 'gemini') return;
+                    setSwitchingMode(true);
+                    try {
+                      await onParserModeChange('gemini');
+                    } finally {
+                      setSwitchingMode(false);
+                    }
+                  }}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    parserMode === 'gemini'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Gemini AI
+                </button>
+              </div>
+            ) : (
+              <span className="text-xs text-slate-500">
+                Parser: {parserMode === 'local' ? 'Lokal (Tanpa LLM)' : 'Gemini AI'}
+              </span>
+            )}
           </div>
 
           {/* Message Feed */}
@@ -348,14 +356,25 @@ export function SimulatorView({
                       </div>
 
                       {msg.attachmentUrl && msg.attachmentName && !isUser && (
-                        <a
-                          href={msg.attachmentUrl}
-                          download={msg.attachmentName}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await downloadAuthenticatedFile(
+                                msg.attachmentUrl!,
+                                msg.attachmentName!
+                              );
+                            } catch (err) {
+                              setError(
+                                err instanceof Error ? err.message : 'Gagal mengunduh lampiran.'
+                              );
+                            }
+                          }}
                           className="mt-3 inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-[#0F766E] bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors"
                         >
                           <Download className="w-3.5 h-3.5" />
                           Unduh {msg.attachmentName}
-                        </a>
+                        </button>
                       )}
 
                       <div
@@ -460,40 +479,46 @@ export function SimulatorView({
         <div className="lg:col-span-4 space-y-4">
           <div className="bg-white border border-slate-200 rounded-xl p-5">
             <h2 className="text-sm font-semibold text-slate-900">
-              Akun Pengirim (Multi-User)
+              {isSuperadmin ? 'Akun Pengirim (Multi-User)' : 'Akun WhatsApp Tertaut'}
             </h2>
             <p className="text-xs text-slate-500 mt-1">
               Data transaksi terisolasi per nomor WhatsApp.
             </p>
-            <div className="mt-3 space-y-2">
-              <select
-                value={activePhone}
-                onChange={(e) => onActivePhoneChange(e.target.value)}
-                className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-[#0F766E]"
-              >
-                {Array.from(new Set([activePhone, ...users])).map((phone) => (
-                  <option key={phone} value={phone}>
-                    {formatPhoneLabel(phone)}
-                  </option>
-                ))}
-              </select>
-
-              <form onSubmit={handleSwitchCustomPhone} className="flex gap-2">
-                <input
-                  type="text"
-                  value={customPhone}
-                  onChange={(e) => setCustomPhone(e.target.value)}
-                  placeholder="Tambah nomor (628xxx)"
-                  className="flex-1 h-9 px-3 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-[#0F766E]"
-                />
-                <button
-                  type="submit"
-                  className="px-3 h-9 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap"
+            {isSuperadmin ? (
+              <div className="mt-3 space-y-2">
+                <select
+                  value={activePhone}
+                  onChange={(e) => onActivePhoneChange(e.target.value)}
+                  className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-[#0F766E]"
                 >
-                  Pakai
-                </button>
-              </form>
-            </div>
+                  {Array.from(new Set([activePhone, ...users])).map((phone) => (
+                    <option key={phone} value={phone}>
+                      {formatPhoneLabel(phone)}
+                    </option>
+                  ))}
+                </select>
+
+                <form onSubmit={handleSwitchCustomPhone} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={customPhone}
+                    onChange={(e) => setCustomPhone(e.target.value)}
+                    placeholder="Tambah nomor (628xxx)"
+                    className="flex-1 h-9 px-3 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-[#0F766E]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 h-9 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap"
+                  >
+                    Pakai
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <p className="mt-3 px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-800">
+                {formatPhoneLabel(activePhone)}
+              </p>
+            )}
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-5">

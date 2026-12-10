@@ -105,6 +105,33 @@ DAILY_RECAP_CRON="0 21 * * *"
 TIMEZONE="Asia/Jakarta"
 PARSER_MODE="gemini"            # "local" (tanpa LLM) atau "gemini"
 LOG_LEVEL="info"
+
+# SMTP Email Konfirmasi Registrasi
+APP_URL="http://localhost:3000"
+SMTP_HOST="smtp.gmail.com"
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER="email-pengirim@gmail.com"
+SMTP_PASS="app-password-smtp-anda"
+SMTP_FROM="KasWA <email-pengirim@gmail.com>"
+
+# Akun Superadmin (Opsional, disinkronkan saat server start)
+SUPERADMIN_NAME="Superadmin KasWA"
+SUPERADMIN_EMAIL="superadmin@domainanda.com"
+SUPERADMIN_PASSWORD="ganti-password-kuat-anda"
+```
+
+### 3.1. Autentikasi, Verifikasi Email & Migrasi Data Lama
+- Akses Web Dashboard dilindungi login (`USER` dan `SUPERADMIN`). Pendaftaran pengguna baru mengirim email konfirmasi via SMTP (`nodemailer`) dan memblokir login sebelum email terverifikasi.
+- Untuk memigrasikan seluruh transaksi lama yang belum memiliki pemilik ke satu akun terverifikasi sekaligus membuat akun Superadmin:
+```bash
+npm run migrate:users -- \
+  --user-name="Nama User" \
+  --user-email="user@email.com" \
+  --user-password="password-user" \
+  --admin-name="Superadmin KasWA" \
+  --admin-email="superadmin@domainanda.com" \
+  --admin-password="password-kuat-superadmin"
 ```
 
 ### 4. Menjalankan Aplikasi

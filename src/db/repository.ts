@@ -163,7 +163,7 @@ export function getDistinctUsers(): string[] {
   const registeredPhones = db
     .select({ whatsappPhone: users.whatsappPhone })
     .from(users)
-    .where(eq(users.emailVerified, true))
+    .where(and(eq(users.emailVerified, true), eq(users.adminApproved, true)))
     .all();
   for (const row of registeredPhones) {
     if (row.whatsappPhone) merged.add(row.whatsappPhone);
@@ -177,6 +177,31 @@ export function getDistinctUsers(): string[] {
     merged.add('6281234567890');
   }
   return Array.from(merged);
+}
+
+export function getApprovedUsers(): Array<{
+  id: number;
+  name: string;
+  email: string;
+  whatsappPhone: string;
+}> {
+  return db
+    .select({
+      id: users.id,
+      name: users.name,
+      email: users.email,
+      whatsappPhone: users.whatsappPhone,
+    })
+    .from(users)
+    .where(
+      and(
+        eq(users.role, 'USER'),
+        eq(users.emailVerified, true),
+        eq(users.adminApproved, true)
+      )
+    )
+    .orderBy(users.id)
+    .all();
 }
 
 export function getDistinctCategories(userPhone?: string): string[] {
@@ -278,17 +303,86 @@ export function updateRuntimeSettings(
   return getRuntimeSettings();
 }
 
+export function getUserRuntimeSettings(userId: number): RuntimeBotSettings {
+  const globalSettings = getRuntimeSettings();
+  const prefix = `user:${userId}:`;
+  const rows = db.select().from(botSettings).all();
+  const map = new Map(
+    rows.filter((r) => r.key.startsWith(prefix)).map((r) => [r.key.slice(prefix.length), r.value])
+  );
+
+  const rawParserMode = map.get('parserMode') || globalSettings.parserMode;
+  const parserMode: 'local' | 'gemini' = rawParserMode === 'local' ? 'local' : 'gemini';
+
+  return {
+    allowedNumbers: [],
+    allowSelfChat: map.has('allowSelfChat')
+      ? map.get('allowSelfChat') === 'true'
+      : globalSettings.allowSelfChat,
+    dailyRecapEnabled: map.has('dailyRecapEnabled')
+      ? map.get('dailyRecapEnabled') === 'true'
+      : globalSettings.dailyRecapEnabled,
+    dailyRecapCron: map.get('dailyRecapCron') || globalSettings.dailyRecapCron,
+    timezone: globalSettings.timezone,
+    parserMode,
+  };
+}
+
+export function updateUserRuntimeSettings(
+  userId: number,
+  updates: Partial<{
+    allowSelfChat: boolean;
+    dailyRecapEnabled: boolean;
+    dailyRecapCron: string;
+    parserMode: 'local' | 'gemini';
+  }>
+): RuntimeBotSettings {
+  const now = new Date().toISOString();
+  const prefix = `user:${userId}:`;
+
+  const upsert = (key: string, value: string) => {
+    db.insert(botSettings)
+      .values({ key: `${prefix}${key}`, value, updatedAt: now })
+      .onConflictDoUpdate({
+        target: botSettings.key,
+        set: { value, updatedAt: now },
+      })
+      .run();
+  };
+
+  if (updates.allowSelfChat !== undefined) {
+    upsert('allowSelfChat', String(Boolean(updates.allowSelfChat)));
+  }
+  if (updates.dailyRecapEnabled !== undefined) {
+    upsert('dailyRecapEnabled', String(Boolean(updates.dailyRecapEnabled)));
+  }
+  if (updates.dailyRecapCron !== undefined && updates.dailyRecapCron.trim()) {
+    upsert('dailyRecapCron', updates.dailyRecapCron.trim());
+  }
+  if (updates.parserMode === 'local' || updates.parserMode === 'gemini') {
+    upsert('parserMode', updates.parserMode);
+  }
+
+  return getUserRuntimeSettings(userId);
+}
+
 export function isPhoneAllowed(phone: string): boolean {
   const normalized = normalizePhoneNumber(phone);
   if (!normalized) return false;
 
-  // Email-verified registered users are automatically authorized to record via WhatsApp
-  const verifiedUser = db
+  // Only email-verified AND Superadmin-approved registered users are authorized
+  const approvedUser = db
     .select({ id: users.id })
     .from(users)
-    .where(and(eq(users.whatsappPhone, normalized), eq(users.emailVerified, true)))
+    .where(
+      and(
+        eq(users.whatsappPhone, normalized),
+        eq(users.emailVerified, true),
+        eq(users.adminApproved, true)
+      )
+    )
     .get();
-  if (verifiedUser) {
+  if (approvedUser) {
     return true;
   }
 

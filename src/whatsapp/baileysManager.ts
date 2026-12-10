@@ -1,4 +1,7 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import path from 'node:path';
+import type { Boom } from '@hapi/boom';
 import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
@@ -7,13 +10,18 @@ import makeWASocket, {
   type WAMessage,
   type WASocket,
 } from '@whiskeysockets/baileys';
-import type { Boom } from '@hapi/boom';
 import QRCode from 'qrcode';
 import qrcodeTerminal from 'qrcode-terminal';
 import { processIncomingMessage } from '../commands/commandHandler.ts';
 import { env, normalizePhoneNumber } from '../config/env.ts';
 import { createChildLogger } from '../config/logger.ts';
-import { getRuntimeSettings, isPhoneAllowed } from '../db/repository.ts';
+import {
+  getApprovedUsers,
+  getRuntimeSettings,
+  getUserRuntimeSettings,
+  isPhoneAllowed,
+} from '../db/repository.ts';
+import { getUserById, syncUserWhatsAppPhoneIfEmpty } from '../services/authService.ts';
 
 const log = createChildLogger('whatsapp');
 
@@ -42,7 +50,11 @@ export interface ConnectOptions {
   phoneNumber?: string;
 }
 
-class WhatsAppBotManager {
+class WhatsAppSessionInstance {
+  private readonly sessionKey: string;
+  private readonly authDir: string;
+  private readonly ownerUserId?: number;
+
   private sock: WASocket | null = null;
   private status: WhatsAppConnectionState = 'disconnected';
   private authMethod: 'qr' | 'pairing' = env.WHATSAPP_AUTH_METHOD;
@@ -56,8 +68,14 @@ class WhatsAppBotManager {
   private manualDisconnect = false;
   private updatedAt = new Date().toISOString();
 
-  // Track bot-originated message IDs to prevent infinite loops when ALLOW_SELF_CHAT=true
+  // Track bot-originated message IDs to prevent infinite loops during self-chat
   private sentMessageIds = new Set<string>();
+
+  constructor(sessionKey: string, authDir: string, ownerUserId?: number) {
+    this.sessionKey = sessionKey;
+    this.authDir = authDir;
+    this.ownerUserId = ownerUserId;
+  }
 
   public getStatus(): WhatsAppStatusSnapshot {
     return {
@@ -107,6 +125,18 @@ class WhatsAppBotManager {
       this.sock = null;
     }
 
+    // Double-check user approval before opening a user-owned WhatsApp socket
+    if (this.ownerUserId !== undefined) {
+      const owner = getUserById(this.ownerUserId);
+      if (!owner || !owner.emailVerified || !owner.adminApproved) {
+        this.setStatus(
+          'disconnected',
+          'Akun belum disetujui Superadmin atau sedang dinonaktifkan.'
+        );
+        return this.getStatus();
+      }
+    }
+
     this.manualDisconnect = false;
     this.authMethod = options.method ?? env.WHATSAPP_AUTH_METHOD;
     const pairingPhone = normalizePhoneNumber(
@@ -126,25 +156,25 @@ class WhatsAppBotManager {
     this.setStatus('connecting', null);
 
     try {
-      await fs.mkdir(env.AUTH_SESSION_DIR, { recursive: true });
-      const { state, saveCreds } = await useMultiFileAuthState(env.AUTH_SESSION_DIR);
+      await fs.mkdir(this.authDir, { recursive: true });
+      const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
       const { version } = await fetchLatestBaileysVersion();
 
       const sock = makeWASocket({
         version,
         auth: state,
-        logger: log.child({ component: 'baileys-socket' }) as unknown as Parameters<
-          typeof makeWASocket
-        >[0]['logger'],
+        logger: log.child({
+          component: 'baileys-socket',
+          session: this.sessionKey,
+        }) as unknown as Parameters<typeof makeWASocket>[0]['logger'],
         printQRInTerminal: false,
-        browser: ['KasWA Finance Bot', 'Chrome', '128.0.0'],
+        browser: ['KasWA Finance Bot', 'Chrome', '128.0'],
         markOnlineOnConnect: false,
       });
 
       this.sock = sock;
       sock.ev.on('creds.update', saveCreds);
 
-      // Pairing Code authentication when requested and not yet registered
       if (this.authMethod === 'pairing' && !sock.authState.creds.registered) {
         setTimeout(async () => {
           try {
@@ -154,16 +184,12 @@ class WhatsAppBotManager {
             this.pairingCode = formattedCode;
             this.setStatus('pairing_ready', null);
             log.info(
-              { pairingCode: formattedCode, phone: pairingPhone },
+              { session: this.sessionKey, phone: pairingPhone },
               'WhatsApp Pairing Code generated'
             );
-            console.log(`\n========================================`);
-            console.log(`KasWA Pairing Code (${pairingPhone}): ${formattedCode}`);
-            console.log(`Buka WhatsApp > Perangkat Tertaut > Tautkan dengan nomor telepon`);
-            console.log(`========================================\n`);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            log.error({ err }, 'Failed to request pairing code');
+            log.error({ err, session: this.sessionKey }, 'Failed to request pairing code');
             this.setStatus('disconnected', `Gagal meminta Pairing Code: ${msg}`);
           }
         }, 2500);
@@ -174,16 +200,18 @@ class WhatsAppBotManager {
 
         if (qr && this.authMethod === 'qr') {
           try {
-            qrcodeTerminal.generate(qr, { small: true });
+            if (this.ownerUserId === undefined) {
+              qrcodeTerminal.generate(qr, { small: true });
+            }
             this.qrDataUrl = await QRCode.toDataURL(qr, {
               width: 280,
               margin: 2,
               color: { dark: '#0F172A', light: '#FFFFFF' },
             });
             this.setStatus('qr_ready', null);
-            log.info('WhatsApp QR code ready for scanning');
+            log.info({ session: this.sessionKey }, 'WhatsApp QR code ready for scanning');
           } catch (err) {
-            log.error({ err }, 'Failed generating QR data URL');
+            log.error({ err, session: this.sessionKey }, 'Failed generating QR data URL');
           }
         }
 
@@ -194,9 +222,18 @@ class WhatsAppBotManager {
           this.connectedPhone = normalizePhoneNumber(sock.user?.id ?? '');
           this.connectedName = sock.user?.name ?? null;
           this.setStatus('connected', null);
+
+          if (this.ownerUserId !== undefined && this.connectedPhone) {
+            syncUserWhatsAppPhoneIfEmpty(this.ownerUserId, this.connectedPhone);
+          }
+
           log.info(
-            { phone: this.connectedPhone, name: this.connectedName },
-            'WhatsApp Bot connected successfully'
+            {
+              session: this.sessionKey,
+              phone: this.connectedPhone,
+              name: this.connectedName,
+            },
+            'WhatsApp session connected successfully'
           );
         }
 
@@ -210,7 +247,7 @@ class WhatsAppBotManager {
 
           if (this.manualDisconnect) {
             this.setStatus('disconnected', null);
-            log.info('WhatsApp socket disconnected manually');
+            log.info({ session: this.sessionKey }, 'WhatsApp socket disconnected manually');
             return;
           }
 
@@ -219,9 +256,9 @@ class WhatsAppBotManager {
             this.connectedName = null;
             this.setStatus(
               'logged_out',
-              'Sesi WhatsApp telah keluar (loggedOut). Silakan login ulang dengan QR atau Pairing Code.'
+              'Sesi WhatsApp telah keluar (loggedOut). Silakan scan ulang QR atau Pairing Code.'
             );
-            log.warn('WhatsApp session logged out; auto-reconnect halted');
+            log.warn({ session: this.sessionKey }, 'WhatsApp session logged out; auto-reconnect halted');
             return;
           }
 
@@ -232,7 +269,7 @@ class WhatsAppBotManager {
             `Koneksi terputus (kode ${statusCode ?? 'unknown'}). Menyambung ulang dalam ${Math.round(delayMs / 1000)} dtk...`
           );
           log.warn(
-            { statusCode, attempt: this.reconnectAttempts, delayMs },
+            { session: this.sessionKey, statusCode, attempt: this.reconnectAttempts, delayMs },
             'WhatsApp disconnected; scheduling safe auto-reconnect'
           );
 
@@ -250,7 +287,7 @@ class WhatsAppBotManager {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      log.error({ err }, 'Failed starting Baileys socket');
+      log.error({ err, session: this.sessionKey }, 'Failed starting Baileys socket');
       this.setStatus('disconnected', `Gagal memulai koneksi WhatsApp: ${msg}`);
     }
 
@@ -339,35 +376,58 @@ class WhatsAppBotManager {
         return;
       }
 
-      const settings = getRuntimeSettings();
       const { senderPhone, isOwnLid } = await this.resolveSenderPhone(sock, msg);
       const botOwnPhone = normalizePhoneNumber(sock.user?.id ?? '');
+      const isSelfChat = Boolean(isOwnLid || (botOwnPhone && senderPhone === botOwnPhone));
 
-      // Ignore self-sent messages unless ALLOW_SELF_CHAT is enabled and chatting with self
-      if (msg.key.fromMe) {
-        const isSelfChat = Boolean(
-          isOwnLid || (botOwnPhone && senderPhone === botOwnPhone)
-        );
-        if (!settings.allowSelfChat || !isSelfChat) {
+      let effectivePhone = senderPhone;
+      let bypassWhitelist = false;
+
+      if (this.ownerUserId !== undefined) {
+        // Multi-tenant per-user WhatsApp session: strictly enforce Superadmin approval & owner isolation
+        const owner = getUserById(this.ownerUserId);
+        if (!owner || !owner.emailVerified || !owner.adminApproved) {
+          log.warn(
+            { userId: this.ownerUserId },
+            'Disconnecting WhatsApp session because user is no longer approved'
+          );
+          await this.disconnect();
           return;
         }
-      }
 
-      // Enforce whitelist (allow self-chat with own bot number when allowSelfChat is enabled)
-      const allowedBySelfChat = Boolean(
-        msg.key.fromMe && settings.allowSelfChat && senderPhone === botOwnPhone
-      );
-      if (!allowedBySelfChat && !isPhoneAllowed(senderPhone)) {
-        log.info(
-          {
-            remoteJid,
-            remoteJidAlt: msg.key.remoteJidAlt,
-            resolvedPhone: senderPhone,
-            allowedNumbers: settings.allowedNumbers,
-          },
-          'Ignoring message from non-whitelisted WhatsApp number'
-        );
-        return;
+        const userSettings = getUserRuntimeSettings(this.ownerUserId);
+        const ownerPhone = owner.whatsappPhone || botOwnPhone;
+
+        if (msg.key.fromMe) {
+          if (!userSettings.allowSelfChat || !isSelfChat) {
+            return;
+          }
+        } else {
+          // Only accept incoming DM on a user's session if it comes from their own registered phone
+          if (!ownerPhone || senderPhone !== ownerPhone) {
+            return;
+          }
+        }
+
+        effectivePhone = ownerPhone || senderPhone;
+        bypassWhitelist = true;
+      } else {
+        // Standalone headless CLI mode
+        const settings = getRuntimeSettings();
+        if (msg.key.fromMe) {
+          if (!settings.allowSelfChat || !isSelfChat) {
+            return;
+          }
+        }
+        const allowedBySelfChat = Boolean(msg.key.fromMe && settings.allowSelfChat && isSelfChat);
+        if (!allowedBySelfChat && !isPhoneAllowed(senderPhone)) {
+          log.info(
+            { remoteJid, resolvedPhone: senderPhone },
+            'Ignoring message from non-whitelisted WhatsApp number'
+          );
+          return;
+        }
+        bypassWhitelist = allowedBySelfChat;
       }
 
       const innerMsg = this.unwrapMessageContent(msg.message);
@@ -415,9 +475,9 @@ class WhatsAppBotManager {
 
       log.info(
         {
-          remoteJid,
-          remoteJidAlt: msg.key.remoteJidAlt,
-          senderPhone,
+          session: this.sessionKey,
+          userId: this.ownerUserId,
+          effectivePhone,
           hasImage: Boolean(imageBuffer),
           textPreview: text.slice(0, 60),
         },
@@ -425,11 +485,12 @@ class WhatsAppBotManager {
       );
 
       const reply = await processIncomingMessage({
-        userPhone: senderPhone,
+        userId: this.ownerUserId,
+        userPhone: effectivePhone,
         text,
         imageBuffer,
         imageMimeType,
-        bypassWhitelist: allowedBySelfChat,
+        bypassWhitelist,
       });
 
       if (reply.blocked) return;
@@ -446,7 +507,7 @@ class WhatsAppBotManager {
         await this.sendTextToJid(sock, remoteJid, reply.text);
       }
     } catch (err) {
-      log.error({ err }, 'Unhandled error in Baileys messages.upsert handler');
+      log.error({ err, session: this.sessionKey }, 'Unhandled error in Baileys messages.upsert');
     }
   }
 
@@ -497,15 +558,15 @@ class WhatsAppBotManager {
       try {
         await this.sock.logout();
       } catch (err) {
-        log.warn({ err }, 'Socket logout threw error; clearing local auth directory anyway');
+        log.warn({ err, session: this.sessionKey }, 'Socket logout threw error; clearing folder');
       }
       this.sock = null;
     }
 
     try {
-      await fs.rm(env.AUTH_SESSION_DIR, { recursive: true, force: true });
+      await fs.rm(this.authDir, { recursive: true, force: true });
     } catch (err) {
-      log.warn({ err }, 'Failed deleting auth_session folder');
+      log.warn({ err, authDir: this.authDir }, 'Failed deleting session directory');
     }
 
     this.qrDataUrl = null;
@@ -518,4 +579,152 @@ class WhatsAppBotManager {
   }
 }
 
-export const whatsappManager = new WhatsAppBotManager();
+class WhatsAppMultiSessionManager {
+  private readonly userSessions = new Map<number, WhatsAppSessionInstance>();
+  private readonly defaultSession = new WhatsAppSessionInstance('default', env.AUTH_SESSION_DIR);
+
+  private getUserAuthDir(userId: number): string {
+    return path.join(env.AUTH_SESSION_DIR, `user_${userId}`);
+  }
+
+  private getOrCreateUserSession(userId: number): WhatsAppSessionInstance {
+    let instance = this.userSessions.get(userId);
+    if (!instance) {
+      instance = new WhatsAppSessionInstance(
+        `user_${userId}`,
+        this.getUserAuthDir(userId),
+        userId
+      );
+      this.userSessions.set(userId, instance);
+    }
+    return instance;
+  }
+
+  public getStatusForUser(userId: number): WhatsAppStatusSnapshot {
+    const existing = this.userSessions.get(userId);
+    if (existing) {
+      return existing.getStatus();
+    }
+    return {
+      status: 'disconnected',
+      authMethod: env.WHATSAPP_AUTH_METHOD,
+      qrDataUrl: null,
+      pairingCode: null,
+      connectedPhone: null,
+      connectedName: null,
+      lastError: null,
+      reconnectAttempts: 0,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  public isConnectedForUser(userId: number): boolean {
+    return this.userSessions.get(userId)?.isConnected() ?? false;
+  }
+
+  public async connectForUser(
+    userId: number,
+    options: ConnectOptions = {}
+  ): Promise<WhatsAppStatusSnapshot> {
+    const session = this.getOrCreateUserSession(userId);
+    return session.connect(options);
+  }
+
+  public async disconnectForUser(userId: number): Promise<WhatsAppStatusSnapshot> {
+    const session = this.userSessions.get(userId);
+    if (!session) {
+      return this.getStatusForUser(userId);
+    }
+    return session.disconnect();
+  }
+
+  public async logoutForUser(userId: number): Promise<WhatsAppStatusSnapshot> {
+    const session = this.getOrCreateUserSession(userId);
+    const snapshot = await session.logout();
+    this.userSessions.delete(userId);
+    return snapshot;
+  }
+
+  public async sendTextMessageForUser(
+    userId: number,
+    phone: string,
+    text: string
+  ): Promise<boolean> {
+    const session = this.userSessions.get(userId);
+    if (!session || !session.isConnected()) {
+      return false;
+    }
+    return session.sendTextMessage(phone, text);
+  }
+
+  /**
+   * Migrates any legacy single-session root auth_session/creds.json into the first approved
+   * user's isolated session directory, then auto-resumes all saved approved user sessions.
+   */
+  public async autoResumeApprovedUserSessions(): Promise<void> {
+    const approvedUsers = getApprovedUsers();
+    if (approvedUsers.length === 0) {
+      return;
+    }
+
+    const legacyCredsPath = path.join(env.AUTH_SESSION_DIR, 'creds.json');
+    if (fsSync.existsSync(legacyCredsPath)) {
+      const primaryUser = approvedUsers[0];
+      const targetDir = this.getUserAuthDir(primaryUser.id);
+      if (!fsSync.existsSync(path.join(targetDir, 'creds.json'))) {
+        try {
+          await fs.mkdir(targetDir, { recursive: true });
+          const entries = await fs.readdir(env.AUTH_SESSION_DIR, { withFileTypes: true });
+          for (const entry of entries) {
+            if (entry.isDirectory() && entry.name.startsWith('user_')) continue;
+            await fs.rename(
+              path.join(env.AUTH_SESSION_DIR, entry.name),
+              path.join(targetDir, entry.name)
+            );
+          }
+          log.info(
+            { userId: primaryUser.id, targetDir },
+            'Migrated legacy root auth_session into user-scoped session folder'
+          );
+        } catch (err) {
+          log.warn({ err }, 'Failed migrating legacy root auth_session folder');
+        }
+      }
+    }
+
+    for (const user of approvedUsers) {
+      const userCreds = path.join(this.getUserAuthDir(user.id), 'creds.json');
+      if (fsSync.existsSync(userCreds)) {
+        log.info({ userId: user.id }, 'Auto-resuming saved WhatsApp session for approved user');
+        void this.connectForUser(user.id, { method: 'qr' });
+      }
+    }
+  }
+
+  // Backward-compatible standalone CLI methods (used by src/bot.ts)
+  public getStatus(): WhatsAppStatusSnapshot {
+    return this.defaultSession.getStatus();
+  }
+
+  public isConnected(): boolean {
+    return this.defaultSession.isConnected();
+  }
+
+  public connect(options: ConnectOptions = {}): Promise<WhatsAppStatusSnapshot> {
+    return this.defaultSession.connect(options);
+  }
+
+  public disconnect(): Promise<WhatsAppStatusSnapshot> {
+    return this.defaultSession.disconnect();
+  }
+
+  public logout(): Promise<WhatsAppStatusSnapshot> {
+    return this.defaultSession.logout();
+  }
+
+  public sendTextMessage(phone: string, text: string): Promise<boolean> {
+    return this.defaultSession.sendTextMessage(phone, text);
+  }
+}
+
+export const whatsappManager = new WhatsAppMultiSessionManager();

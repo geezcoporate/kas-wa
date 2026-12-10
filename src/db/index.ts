@@ -27,6 +27,7 @@ sqlite.exec(`
     role TEXT NOT NULL DEFAULT 'USER' CHECK(role IN ('SUPERADMIN', 'USER')),
     whatsapp_phone TEXT NOT NULL DEFAULT '',
     email_verified INTEGER NOT NULL DEFAULT 0,
+    admin_approved INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -95,7 +96,7 @@ sqlite.exec(`
   CREATE INDEX IF NOT EXISTS idx_simulator_user_phone ON simulator_messages(user_phone);
 `);
 
-// Safe online column migration for pre-existing VPS databases created before auth was added
+// Safe online column migrations for pre-existing VPS databases
 const txColumns = sqlite
   .prepare("PRAGMA table_info('transactions')")
   .all() as Array<{ name: string }>;
@@ -104,6 +105,18 @@ if (!txColumns.some((col) => col.name === 'user_id')) {
   log.info('Migrated transactions table: added user_id column');
 }
 sqlite.exec('CREATE INDEX IF NOT EXISTS idx_transactions_user_id ON transactions(user_id);');
+
+const userColumns = sqlite
+  .prepare("PRAGMA table_info('users')")
+  .all() as Array<{ name: string }>;
+if (!userColumns.some((col) => col.name === 'admin_approved')) {
+  sqlite.exec('ALTER TABLE users ADD COLUMN admin_approved INTEGER NOT NULL DEFAULT 0;');
+  // Preserve access for existing Superadmins and already-verified migrated accounts
+  sqlite.exec(
+    "UPDATE users SET admin_approved = 1 WHERE role = 'SUPERADMIN' OR email_verified = 1;"
+  );
+  log.info('Migrated users table: added admin_approved column');
+}
 
 log.info({ databasePath: env.DATABASE_PATH }, 'SQLite database initialized');
 

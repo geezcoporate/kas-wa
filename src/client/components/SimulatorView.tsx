@@ -24,7 +24,7 @@ interface SimulatorViewProps {
   onDataMutated: () => void;
   geminiConfigured: boolean;
   parserMode: 'local' | 'gemini';
-  isSuperadmin: boolean;
+  canSwitchParserMode: boolean;
   onParserModeChange: (mode: 'local' | 'gemini') => Promise<void>;
 }
 
@@ -78,13 +78,11 @@ function renderWhatsAppText(text: string): ReactNode {
 }
 
 export function SimulatorView({
-  users,
   activePhone,
-  onActivePhoneChange,
   onDataMutated,
   geminiConfigured,
   parserMode,
-  isSuperadmin,
+  canSwitchParserMode,
   onParserModeChange,
 }: SimulatorViewProps) {
   const [messages, setMessages] = useState<SimulatorMessage[]>([]);
@@ -92,7 +90,6 @@ export function SimulatorView({
   const [sending, setSending] = useState(false);
   const [switchingMode, setSwitchingMode] = useState(false);
   const [inputText, setInputText] = useState('');
-  const [customPhone, setCustomPhone] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pendingImage, setPendingImage] = useState<{
     base64: string;
@@ -198,19 +195,6 @@ export function SimulatorView({
     }
   }
 
-  function handleSwitchCustomPhone(e: FormEvent) {
-    e.preventDefault();
-    const digits = customPhone.replace(/\D/g, '');
-    if (digits.length < 8) {
-      setError('Masukkan nomor WhatsApp valid minimal 8 digit (contoh: 6281234567890).');
-      return;
-    }
-    const normalized = digits.startsWith('0') ? `62${digits.slice(1)}` : digits;
-    onActivePhoneChange(normalized);
-    setCustomPhone('');
-    setError(null);
-  }
-
   return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
@@ -264,7 +248,7 @@ export function SimulatorView({
                 Pengirim simulasi: {formatPhoneLabel(activePhone)}
               </p>
             </div>
-            {isSuperadmin ? (
+            {canSwitchParserMode ? (
               <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
                 <button
                   type="button"
@@ -479,46 +463,14 @@ export function SimulatorView({
         <div className="lg:col-span-4 space-y-4">
           <div className="bg-white border border-slate-200 rounded-xl p-5">
             <h2 className="text-sm font-semibold text-slate-900">
-              {isSuperadmin ? 'Akun Pengirim (Multi-User)' : 'Akun WhatsApp Tertaut'}
+              Akun WhatsApp Tertaut
             </h2>
             <p className="text-xs text-slate-500 mt-1">
-              Data transaksi terisolasi per nomor WhatsApp.
+              Data transaksi terisolasi khusus untuk akun Anda.
             </p>
-            {isSuperadmin ? (
-              <div className="mt-3 space-y-2">
-                <select
-                  value={activePhone}
-                  onChange={(e) => onActivePhoneChange(e.target.value)}
-                  className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-[#0F766E]"
-                >
-                  {Array.from(new Set([activePhone, ...users])).map((phone) => (
-                    <option key={phone} value={phone}>
-                      {formatPhoneLabel(phone)}
-                    </option>
-                  ))}
-                </select>
-
-                <form onSubmit={handleSwitchCustomPhone} className="flex gap-2">
-                  <input
-                    type="text"
-                    value={customPhone}
-                    onChange={(e) => setCustomPhone(e.target.value)}
-                    placeholder="Tambah nomor (628xxx)"
-                    className="flex-1 h-9 px-3 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-[#0F766E]"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 h-9 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap"
-                  >
-                    Pakai
-                  </button>
-                </form>
-              </div>
-            ) : (
-              <p className="mt-3 px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-800">
-                {formatPhoneLabel(activePhone)}
-              </p>
-            )}
+            <p className="mt-3 px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-800">
+              {formatPhoneLabel(activePhone)}
+            </p>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-5">

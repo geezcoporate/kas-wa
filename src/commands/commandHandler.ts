@@ -9,6 +9,7 @@ import {
   deleteTransactionById,
   getRecentTransactions,
   getRuntimeSettings,
+  getUserRuntimeSettings,
   isPhoneAllowed,
 } from '../db/repository.ts';
 import { generateMonthlyCsv, generateMonthlyXlsx } from '../services/exportService.ts';
@@ -39,6 +40,7 @@ export interface BotReply {
 }
 
 export interface IncomingMessagePayload {
+  userId?: number;
   userPhone: string;
   text?: string;
   imageBuffer?: Buffer;
@@ -275,7 +277,10 @@ export async function processIncomingMessage(
     }
 
     // 3. Natural language transaction parsing (Local Rule-Based OR Gemini AI)
-    const settings = getRuntimeSettings();
+    const settings =
+      typeof payload.userId === 'number'
+        ? getUserRuntimeSettings(payload.userId)
+        : getRuntimeSettings();
     const parsed =
       settings.parserMode === 'local'
         ? parseLocalTransactionText(text)

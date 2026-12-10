@@ -364,6 +364,7 @@ export const api = {
     role: UserRole;
     whatsappPhone?: string;
     emailVerified?: boolean;
+    adminApproved?: boolean;
   }) {
     return requestJson<{ user: AuthUser }>('/api/admin/users', {
       method: 'POST',
@@ -378,6 +379,7 @@ export const api = {
       role: UserRole;
       whatsappPhone: string;
       emailVerified: boolean;
+      adminApproved: boolean;
       password: string;
     }>
   ) {

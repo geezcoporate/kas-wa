@@ -5,8 +5,8 @@ import {
   Menu,
   MessageSquareText,
   ReceiptText,
+  ShieldCheck,
   Smartphone,
-  Users,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
@@ -27,14 +27,13 @@ import { TransactionsView } from './client/components/TransactionsView.tsx';
 import { WhatsAppSettingsView } from './client/components/WhatsAppSettingsView.tsx';
 import type { AuthUser, OverviewResponse } from './client/types.ts';
 
-type ActiveTab = 'overview' | 'simulator' | 'transactions' | 'admin_users' | 'whatsapp';
+type ActiveTab = 'overview' | 'simulator' | 'transactions' | 'whatsapp' | 'admin_users';
 
-const NAV_ITEMS: Array<{
+const USER_NAV_ITEMS: Array<{
   id: ActiveTab;
   label: string;
   breadcrumb: string;
   icon: typeof BarChart3;
-  superadminOnly?: boolean;
 }> = [
   { id: 'overview', label: 'Ringkasan', breadcrumb: 'Ringkasan Arus Kas', icon: BarChart3 },
   {
@@ -45,18 +44,24 @@ const NAV_ITEMS: Array<{
   },
   { id: 'transactions', label: 'Buku Transaksi', breadcrumb: 'Buku Transaksi', icon: ReceiptText },
   {
-    id: 'admin_users',
-    label: 'Pengguna',
-    breadcrumb: 'Manajemen Pengguna',
-    icon: Users,
-    superadminOnly: true,
-  },
-  {
     id: 'whatsapp',
-    label: 'Koneksi & Pengaturan',
+    label: 'Koneksi WhatsApp',
     breadcrumb: 'Koneksi WhatsApp & Pengaturan',
     icon: Smartphone,
-    superadminOnly: true,
+  },
+];
+
+const SUPERADMIN_NAV_ITEMS: Array<{
+  id: ActiveTab;
+  label: string;
+  breadcrumb: string;
+  icon: typeof ShieldCheck;
+}> = [
+  {
+    id: 'admin_users',
+    label: 'Verifikasi Akun',
+    breadcrumb: 'Verifikasi & Aktivasi Pengguna',
+    icon: ShieldCheck,
   },
 ];
 
@@ -65,8 +70,6 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [selectedUser, setSelectedUser] = useState<string>('ALL');
-  const [simulatorPhone, setSimulatorPhone] = useState<string>('6281234567890');
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentMonthKey());
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -79,16 +82,9 @@ export default function App() {
   const handleAuthenticated = useCallback((user: AuthUser, token: string) => {
     setAuthToken(token);
     setAuthUser(user);
-    setActiveTab('overview');
+    setOverview(null);
     setOverviewError(null);
-    if (user.role === 'SUPERADMIN') {
-      setSelectedUser('ALL');
-      setSimulatorPhone(user.whatsappPhone || '6281234567890');
-    } else {
-      const boundPhone = user.whatsappPhone || '';
-      setSelectedUser(boundPhone);
-      setSimulatorPhone(boundPhone);
-    }
+    setActiveTab(user.role === 'SUPERADMIN' ? 'admin_users' : 'overview');
   }, []);
 
   const handleLogout = useCallback(async () => {
@@ -106,16 +102,14 @@ export default function App() {
   }, []);
 
   const refreshOverview = useCallback(async () => {
-    if (!authUser) return;
+    // Superadmin has no access to users' cashflow data
+    if (!authUser || authUser.role === 'SUPERADMIN') return;
+
     setLoadingOverview(true);
     setOverviewError(null);
     try {
-      const scopeUser = authUser.role === 'SUPERADMIN' ? selectedUser : authUser.whatsappPhone;
-      const data = await api.getOverview(scopeUser, selectedMonth);
+      const data = await api.getOverview(authUser.whatsappPhone, selectedMonth);
       setOverview(data);
-      if (authUser.role === 'SUPERADMIN' && data.users.length > 0 && !data.users.includes(simulatorPhone)) {
-        setSimulatorPhone((prev) => (prev === '6281234567890' ? data.users[0] : prev));
-      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setAuthToken(null);
@@ -126,10 +120,10 @@ export default function App() {
     } finally {
       setLoadingOverview(false);
     }
-  }, [authUser, selectedUser, selectedMonth, simulatorPhone]);
+  }, [authUser, selectedMonth]);
 
   useEffect(() => {
-    if (authUser) {
+    if (authUser && authUser.role === 'USER') {
       void refreshOverview();
     }
   }, [authUser, refreshOverview]);
@@ -138,8 +132,9 @@ export default function App() {
     return <AuthScreen onAuthenticated={handleAuthenticated} />;
   }
 
-  const visibleNavItems = NAV_ITEMS.filter((item) => !item.superadminOnly || isSuperadmin);
+  const visibleNavItems = isSuperadmin ? SUPERADMIN_NAV_ITEMS : USER_NAV_ITEMS;
   const currentNav = visibleNavItems.find((n) => n.id === activeTab) ?? visibleNavItems[0];
+
   const waState = overview?.whatsappStatus.status ?? 'disconnected';
   const waLabel =
     waState === 'connected'
@@ -148,12 +143,12 @@ export default function App() {
         ? 'Scan QR'
         : waState === 'pairing_ready'
           ? 'Pairing Code'
-          : 'WA Terputus';
+          : 'Belum Scan WA';
 
-  const effectiveScopeUser = isSuperadmin ? selectedUser : authUser.whatsappPhone;
+  const userPhone = authUser.whatsappPhone;
   const exportUrl = getExportDownloadUrl({
     format: 'xlsx',
-    userPhone: effectiveScopeUser,
+    userPhone,
     month: selectedMonth,
   });
 
@@ -173,10 +168,13 @@ export default function App() {
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex">
       {/* Desktop Left Sidebar (256px) */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-white border-r border-slate-200 sticky top-0 h-screen">
-        <div className="h-16 px-6 flex items-center border-b border-slate-200">
+        <div className="h-16 px-6 flex items-center justify-between border-b border-slate-200">
           <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
             KasWA
           </span>
+          {isSuperadmin && (
+            <span className="text-[11px] font-semibold text-[#0F766E]">Admin</span>
+          )}
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-1" aria-label="Navigasi utama">
@@ -201,58 +199,34 @@ export default function App() {
           })}
         </nav>
 
-        {/* Bottom Account Scope, Connection Summary & Logged-in User */}
+        {/* Bottom Account Summary & Logout */}
         <div className="p-4 border-t border-slate-200 space-y-3">
           {isSuperadmin ? (
-            <>
-              <div>
-                <label
-                  htmlFor="sidebar-user-scope"
-                  className="block text-xs font-medium text-slate-500 mb-1.5"
-                >
-                  Filter Akun Multi-User
-                </label>
-                <select
-                  id="sidebar-user-scope"
-                  value={selectedUser}
-                  onChange={(e) => {
-                    setSelectedUser(e.target.value);
-                    if (e.target.value !== 'ALL') {
-                      setSimulatorPhone(e.target.value);
-                    }
-                  }}
-                  className="w-full h-9 px-2.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-[#0F766E]"
-                >
-                  <option value="ALL">Semua Akun</option>
-                  {(overview?.users ?? []).map((u) => (
-                    <option key={u} value={u}>
-                      {formatPhoneLabel(u)}
-                    </option>
-                  ))}
-                </select>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Mode Superadmin hanya mengelola verifikasi akun. Data arus kas pengguna bersifat privat.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              <div className="text-xs text-slate-500 space-y-0.5">
+                <p className="font-medium text-slate-700">WhatsApp Tertaut</p>
+                <p className="font-mono tabular-nums text-slate-600">
+                  {formatPhoneLabel(userPhone)}
+                </p>
               </div>
-
               <button
                 type="button"
                 onClick={() => setActiveTab('whatsapp')}
                 className="w-full text-left text-xs text-slate-500 hover:text-slate-900 flex items-center justify-between pt-1"
               >
-                <span>Status Gateway</span>
+                <span>Status WhatsApp</span>
                 <span
                   className={`font-medium ${
-                    waState === 'connected' ? 'text-[#16A34A]' : 'text-slate-700'
+                    waState === 'connected' ? 'text-[#16A34A]' : 'text-[#D97706]'
                   }`}
                 >
                   {waLabel}
                 </span>
               </button>
-            </>
-          ) : (
-            <div className="text-xs text-slate-500 space-y-1">
-              <p className="font-medium text-slate-700">WhatsApp Tertaut</p>
-              <p className="font-mono tabular-nums text-slate-600">
-                {formatPhoneLabel(authUser.whatsappPhone)}
-              </p>
             </div>
           )}
 
@@ -260,7 +234,7 @@ export default function App() {
             <div className="min-w-0">
               <p className="text-xs font-semibold text-slate-900 truncate">{authUser.name}</p>
               <p className="text-[11px] text-slate-500 truncate">
-                {authUser.role === 'SUPERADMIN' ? 'Superadmin' : authUser.email}
+                {isSuperadmin ? 'Superadmin' : authUser.email}
               </p>
             </div>
             <button
@@ -359,67 +333,71 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={downloadingExport}
-            onClick={() => void handleDownloadExcel()}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#0F766E] rounded-lg hover:bg-[#115E59] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            {downloadingExport ? 'Mengunduh...' : 'Unduh Excel'}
-          </button>
+          {!isSuperadmin && (
+            <button
+              type="button"
+              disabled={downloadingExport}
+              onClick={() => void handleDownloadExcel()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#0F766E] rounded-lg hover:bg-[#115E59] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {downloadingExport ? 'Mengunduh...' : 'Unduh Excel'}
+            </button>
+          )}
         </header>
 
         {/* Main Viewport */}
         <main className="flex-1 p-4 sm:p-8 max-w-[1280px] w-full mx-auto">
-          {activeTab === 'overview' && (
-            <OverviewView
-              data={overview}
-              loading={loadingOverview}
-              error={overviewError}
-              selectedMonth={selectedMonth}
-              onMonthChange={setSelectedMonth}
-              onNavigate={(tab) => setActiveTab(tab)}
-              isSuperadmin={isSuperadmin}
-            />
-          )}
+          {isSuperadmin ? (
+            <AdminUsersView currentUserId={authUser.id} />
+          ) : (
+            <>
+              {activeTab === 'overview' && (
+                <OverviewView
+                  data={overview}
+                  loading={loadingOverview}
+                  error={overviewError}
+                  selectedMonth={selectedMonth}
+                  onMonthChange={setSelectedMonth}
+                  onNavigate={(tab) => setActiveTab(tab)}
+                  canConnectWhatsApp
+                />
+              )}
 
-          {activeTab === 'simulator' && (
-            <SimulatorView
-              users={overview?.users ?? [effectiveScopeUser || '6281234567890']}
-              activePhone={isSuperadmin ? simulatorPhone : authUser.whatsappPhone}
-              onActivePhoneChange={setSimulatorPhone}
-              onDataMutated={() => void refreshOverview()}
-              geminiConfigured={overview?.geminiConfigured ?? true}
-              parserMode={overview?.parserMode ?? 'gemini'}
-              isSuperadmin={isSuperadmin}
-              onParserModeChange={async (mode) => {
-                await api.updateSettings({ parserMode: mode });
-                await refreshOverview();
-              }}
-            />
-          )}
+              {activeTab === 'simulator' && (
+                <SimulatorView
+                  users={[userPhone || '6281234567890']}
+                  activePhone={userPhone}
+                  onActivePhoneChange={() => {}}
+                  onDataMutated={() => void refreshOverview()}
+                  geminiConfigured={overview?.geminiConfigured ?? true}
+                  parserMode={overview?.parserMode ?? 'gemini'}
+                  canSwitchParserMode
+                  onParserModeChange={async (mode) => {
+                    await api.updateSettings({ parserMode: mode });
+                    await refreshOverview();
+                  }}
+                />
+              )}
 
-          {activeTab === 'transactions' && (
-            <TransactionsView
-              selectedUser={effectiveScopeUser}
-              selectedMonth={selectedMonth}
-              users={overview?.users ?? [effectiveScopeUser || '6281234567890']}
-              onMonthChange={setSelectedMonth}
-              onDataMutated={() => void refreshOverview()}
-              isSuperadmin={isSuperadmin}
-            />
-          )}
+              {activeTab === 'transactions' && (
+                <TransactionsView
+                  selectedUser={userPhone}
+                  selectedMonth={selectedMonth}
+                  users={[userPhone || '6281234567890']}
+                  onMonthChange={setSelectedMonth}
+                  onDataMutated={() => void refreshOverview()}
+                  isSuperadmin={false}
+                />
+              )}
 
-          {activeTab === 'admin_users' && isSuperadmin && (
-            <AdminUsersView
-              currentUserId={authUser.id}
-              onUsersChanged={() => void refreshOverview()}
-            />
-          )}
-
-          {activeTab === 'whatsapp' && isSuperadmin && (
-            <WhatsAppSettingsView onStatusSynced={() => void refreshOverview()} />
+              {activeTab === 'whatsapp' && (
+                <WhatsAppSettingsView
+                  userPhone={userPhone}
+                  onStatusSynced={() => void refreshOverview()}
+                />
+              )}
+            </>
           )}
         </main>
       </div>

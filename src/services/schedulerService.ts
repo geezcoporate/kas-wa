@@ -2,8 +2,10 @@ import cron, { type ScheduledTask } from 'node-cron';
 import { createChildLogger } from '../config/logger.ts';
 import {
   addSimulatorMessage,
+  getApprovedUsers,
   getDistinctUsers,
   getRuntimeSettings,
+  getUserRuntimeSettings,
 } from '../db/repository.ts';
 import { whatsappManager } from '../whatsapp/baileysManager.ts';
 import { formatDailyRecapMessage, getDailyRecap } from './financeService.ts';
@@ -57,41 +59,66 @@ class DailyRecapScheduler {
     );
   }
 
-  public async dispatchDailyRecap(targetPhone?: string): Promise<RecapDispatchReport> {
-    const settings = getRuntimeSettings();
-    const phones = targetPhone
-      ? [targetPhone]
-      : settings.allowedNumbers.length > 0
-        ? settings.allowedNumbers
-        : getDistinctUsers();
-
+  public async dispatchDailyRecap(target?: {
+    userId?: number;
+    userPhone: string;
+  }): Promise<RecapDispatchReport> {
     const report: RecapDispatchReport = {
       triggeredAt: new Date().toISOString(),
       recipients: [],
     };
 
-    for (const phone of phones) {
-      const recap = getDailyRecap(phone);
+    const targets: Array<{ userId?: number; userPhone: string }> = [];
+
+    if (target?.userPhone) {
+      targets.push(target);
+    } else {
+      const approvedUsers = getApprovedUsers();
+      if (approvedUsers.length > 0) {
+        for (const u of approvedUsers) {
+          if (!u.whatsappPhone) continue;
+          const userSettings = getUserRuntimeSettings(u.id);
+          if (!userSettings.dailyRecapEnabled) continue;
+          targets.push({ userId: u.id, userPhone: u.whatsappPhone });
+        }
+      } else {
+        // Fallback for standalone headless CLI without registered web users
+        const settings = getRuntimeSettings();
+        const phones =
+          settings.allowedNumbers.length > 0 ? settings.allowedNumbers : getDistinctUsers();
+        for (const phone of phones) {
+          targets.push({ userPhone: phone });
+        }
+      }
+    }
+
+    for (const item of targets) {
+      const recap = getDailyRecap(item.userPhone);
       const message = `⏰ *Rekap Otomatis 21:00 WIB*\n\n${formatDailyRecapMessage(recap)}`;
 
       let deliveredViaWhatsApp = false;
-      if (whatsappManager.isConnected()) {
-        try {
-          deliveredViaWhatsApp = await whatsappManager.sendTextMessage(phone, message);
-        } catch (err) {
-          log.error({ err, phone }, 'Failed delivering daily recap via WhatsApp');
+      try {
+        if (typeof item.userId === 'number' && whatsappManager.isConnectedForUser(item.userId)) {
+          deliveredViaWhatsApp = await whatsappManager.sendTextMessageForUser(
+            item.userId,
+            item.userPhone,
+            message
+          );
+        } else if (whatsappManager.isConnected()) {
+          deliveredViaWhatsApp = await whatsappManager.sendTextMessage(item.userPhone, message);
         }
+      } catch (err) {
+        log.error({ err, phone: item.userPhone }, 'Failed delivering daily recap via WhatsApp');
       }
 
-      // Mirror into simulator history so users can inspect scheduled recaps in the Web Dashboard
       addSimulatorMessage({
-        userPhone: phone,
+        userPhone: item.userPhone,
         sender: 'BOT',
         content: message,
       });
 
       report.recipients.push({
-        userPhone: phone,
+        userPhone: item.userPhone,
         deliveredViaWhatsApp,
         messagePreview: message,
       });
@@ -102,8 +129,9 @@ class DailyRecapScheduler {
     return report;
   }
 
-  public getStatus() {
-    const settings = getRuntimeSettings();
+  public getStatus(userId?: number) {
+    const settings =
+      typeof userId === 'number' ? getUserRuntimeSettings(userId) : getRuntimeSettings();
     return {
       enabled: settings.dailyRecapEnabled,
       cronExpression: this.activeCron || settings.dailyRecapCron,

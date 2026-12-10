@@ -32,6 +32,7 @@ function upsertVerifiedUser(params: {
         role: params.role,
         whatsappPhone: params.whatsappPhone || existing.whatsappPhone,
         emailVerified: true,
+        adminApproved: true,
         updatedAt: now,
       })
       .where(eq(users.id, existing.id))
@@ -48,6 +49,7 @@ function upsertVerifiedUser(params: {
       role: params.role,
       whatsappPhone: params.whatsappPhone,
       emailVerified: true,
+      adminApproved: true,
       createdAt: now,
       updatedAt: now,
     })

@@ -8,11 +8,12 @@ export interface AuthUser {
   role: UserRole;
   whatsappPhone: string;
   emailVerified: boolean;
+  adminApproved: boolean;
   createdAt: string;
 }
 
 export interface AdminUserRow extends AuthUser {
-  transactionCount: number;
+  waStatus: WhatsAppConnectionState | null;
 }
 
 export interface AuthStatusResponse {

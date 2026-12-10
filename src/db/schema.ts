@@ -32,6 +32,7 @@ export const users = sqliteTable(
     role: text('role', { enum: USER_ROLES }).notNull().default('USER'),
     whatsappPhone: text('whatsapp_phone').notNull().default(''),
     emailVerified: integer('email_verified', { mode: 'boolean' }).notNull().default(false),
+    adminApproved: integer('admin_approved', { mode: 'boolean' }).notNull().default(false),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },

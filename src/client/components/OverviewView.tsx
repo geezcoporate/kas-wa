@@ -29,7 +29,7 @@ interface OverviewViewProps {
   selectedMonth: string;
   onMonthChange: (month: string) => void;
   onNavigate: (tab: 'simulator' | 'transactions' | 'whatsapp') => void;
-  isSuperadmin: boolean;
+  canConnectWhatsApp: boolean;
 }
 
 export function OverviewView({
@@ -39,7 +39,7 @@ export function OverviewView({
   selectedMonth,
   onMonthChange,
   onNavigate,
-  isSuperadmin,
+  canConnectWhatsApp,
 }: OverviewViewProps) {
   if (error) {
     return (
@@ -196,13 +196,13 @@ export function OverviewView({
             >
               Buka Simulator Chat WA
             </button>
-            {isSuperadmin && (
+            {canConnectWhatsApp && (
               <button
                 type="button"
                 onClick={() => onNavigate('whatsapp')}
                 className="px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
               >
-                Hubungkan WhatsApp Asli
+                Scan &amp; Hubungkan WhatsApp
               </button>
             )}
           </div>

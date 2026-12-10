@@ -2,13 +2,11 @@ import {
   Clock,
   KeyRound,
   LogOut,
-  Plus,
   QrCode,
   RefreshCw,
   Send,
   ShieldCheck,
   Smartphone,
-  Trash2,
   Unplug,
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
@@ -20,6 +18,7 @@ import type {
 } from '../types.ts';
 
 interface WhatsAppSettingsViewProps {
+  userPhone: string;
   onStatusSynced: () => void;
 }
 
@@ -28,24 +27,29 @@ const STATUS_LABELS: Record<WhatsAppStatusSnapshot['status'], { text: string; co
   qr_ready: { text: 'Menunggu Scan QR', color: 'text-[#D97706]' },
   pairing_ready: { text: 'Menunggu Pairing Code', color: 'text-[#D97706]' },
   connecting: { text: 'Menyambungkan...', color: 'text-[#D97706]' },
-  logged_out: { text: 'Sesi Keluar (Login Ulang)', color: 'text-[#DC2626]' },
-  disconnected: { text: 'Terputus', color: 'text-slate-600' },
+  logged_out: { text: 'Sesi Keluar (Scan Ulang)', color: 'text-[#DC2626]' },
+  disconnected: { text: 'Belum Terhubung', color: 'text-slate-600' },
 };
 
-export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewProps) {
+export function WhatsAppSettingsView({ userPhone, onStatusSynced }: WhatsAppSettingsViewProps) {
   const [waStatus, setWaStatus] = useState<WhatsAppStatusSnapshot | null>(null);
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [settings, setSettings] = useState<RuntimeBotSettings | null>(null);
 
   const [authMethod, setAuthMethod] = useState<'qr' | 'pairing'>('qr');
-  const [pairingPhone, setPairingPhone] = useState('');
-  const [newWhitelistNumber, setNewWhitelistNumber] = useState('');
+  const [pairingPhone, setPairingPhone] = useState(userPhone);
   const [cronInput, setCronInput] = useState('0 21 * * *');
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+
+  useEffect(() => {
+    if (userPhone && !pairingPhone) {
+      setPairingPhone(userPhone);
+    }
+  }, [userPhone, pairingPhone]);
 
   const loadAll = useCallback(async () => {
     try {
@@ -108,7 +112,7 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
         type: 'success',
         text:
           authMethod === 'qr'
-            ? 'Sesi Baileys dimulai. Tunggu QR Code muncul untuk dipindai.'
+            ? 'Sesi WhatsApp dimulai. Tunggu QR Code muncul untuk dipindai di ponsel Anda.'
             : 'Permintaan Pairing Code dikirim. Tunggu kode 8-digit muncul di layar.',
       });
     } catch (err) {
@@ -146,63 +150,13 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
       setWaStatus(res.whatsapp);
       setFeedback({
         type: 'success',
-        text: 'Sesi Baileys telah keluar dan folder auth_session dibersihkan.',
+        text: 'Sesi WhatsApp Anda telah keluar dan kredensial perangkat dihapus.',
       });
       onStatusSynced();
     } catch (err) {
       setFeedback({
         type: 'error',
         text: err instanceof Error ? err.message : 'Gagal logout sesi WhatsApp.',
-      });
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function handleAddWhitelist(e: FormEvent) {
-    e.preventDefault();
-    if (!settings) return;
-    const digits = newWhitelistNumber.replace(/\D/g, '');
-    if (digits.length < 8) {
-      setFeedback({
-        type: 'error',
-        text: 'Masukkan nomor WhatsApp valid (contoh: 6281234567890).',
-      });
-      return;
-    }
-
-    setBusyAction('whitelist');
-    setFeedback(null);
-    try {
-      const normalized = digits.startsWith('0') ? `62${digits.slice(1)}` : digits;
-      const nextList = Array.from(new Set([...settings.allowedNumbers, normalized]));
-      const res = await api.updateSettings({ allowedNumbers: nextList });
-      setSettings(res.settings);
-      setNewWhitelistNumber('');
-      setFeedback({ type: 'success', text: `Nomor ${formatPhoneLabel(normalized)} ditambahkan ke whitelist.` });
-      onStatusSynced();
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Gagal menyimpan whitelist.',
-      });
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function handleRemoveWhitelist(phone: string) {
-    if (!settings) return;
-    setBusyAction('whitelist');
-    try {
-      const nextList = settings.allowedNumbers.filter((n) => n !== phone);
-      const res = await api.updateSettings({ allowedNumbers: nextList });
-      setSettings(res.settings);
-      onStatusSynced();
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Gagal memperbarui whitelist.',
       });
     } finally {
       setBusyAction(null);
@@ -216,7 +170,7 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
       const res = await api.updateSettings({ [key]: nextValue });
       setSettings(res.settings);
       setScheduler(res.scheduler);
-      setFeedback({ type: 'success', text: 'Pengaturan bot berhasil diperbarui.' });
+      setFeedback({ type: 'success', text: 'Pengaturan pribadi Anda berhasil diperbarui.' });
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -238,8 +192,8 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
         type: 'success',
         text:
           mode === 'local'
-            ? 'Mode Parser Lokal (Tanpa LLM) diaktifkan untuk seluruh pesan teks.'
-            : 'Mode Parser Gemini AI diaktifkan untuk pesan teks dan OCR struk.',
+            ? 'Mode Parser Lokal (Tanpa LLM) diaktifkan untuk akun Anda.'
+            : 'Mode Parser Gemini AI diaktifkan untuk pesan teks dan OCR struk akun Anda.',
       });
     } catch (err) {
       setFeedback({
@@ -261,12 +215,12 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
       setScheduler(res.scheduler);
       setFeedback({
         type: 'success',
-        text: `Jadwal cron rekap harian diperbarui (${res.scheduler.cronExpression} WIB).`,
+        text: `Preferensi jadwal rekap harian diperbarui (${res.settings.dailyRecapCron} WIB).`,
       });
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Gagal memperbarui jadwal cron.',
+        text: err instanceof Error ? err.message : 'Gagal memperbarui jadwal.',
       });
     } finally {
       setBusyAction(null);
@@ -279,12 +233,12 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
     try {
       const res = await api.triggerDailyRecap();
       setScheduler(res.scheduler);
-      const count = res.report?.recipients.length ?? 0;
-      const waDelivered =
-        res.report?.recipients.filter((r) => r.deliveredViaWhatsApp).length ?? 0;
+      const delivered = res.report?.recipients.some((r) => r.deliveredViaWhatsApp);
       setFeedback({
         type: 'success',
-        text: `Rekap harian dikirim ke ${count} akun (${waDelivered} terkirim via WhatsApp, seluruhnya tersimpan di Simulator Chat).`,
+        text: delivered
+          ? 'Rekap harian Anda berhasil dikirim ke WhatsApp dan tersimpan di Simulator Chat.'
+          : 'Rekap harian Anda tersimpan di Simulator Chat (hubungkan WhatsApp untuk menerima langsung di WA).',
       });
     } catch (err) {
       setFeedback({
@@ -302,10 +256,10 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-          Koneksi WhatsApp &amp; Pengaturan Bot
+          Koneksi WhatsApp Pribadi
         </h1>
         <p className="mt-1 text-sm text-slate-500">
-          Kelola autentikasi Baileys (QR Code atau Pairing Code), daftar nomor whitelist, dan jadwal rekap otomatis 21:00 WIB.
+          Tautkan WhatsApp Anda melalui QR Code atau Pairing Code untuk mulai mencatat pengeluaran dan pemasukan langsung dari chat.
         </p>
       </div>
 
@@ -321,7 +275,7 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
         </div>
       )}
 
-      {/* Section 1: WhatsApp Baileys Pairing */}
+      {/* Section 1: Personal WhatsApp Baileys Pairing */}
       <div className="bg-white border border-slate-200 rounded-xl p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200">
           <div className="flex items-center gap-3">
@@ -330,7 +284,7 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                Gateway WhatsApp (@whiskeysockets/baileys)
+                Perangkat WhatsApp Tertaut
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Status:{' '}
@@ -464,7 +418,7 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
                 2. Pindai QR Code di sebelah kanan atau pilih &ldquo;Tautkan dengan nomor telepon&rdquo; untuk memasukkan Pairing Code.
               </p>
               <p>
-                3. Sesi disimpan otomatis di folder lokal <span className="font-mono text-slate-700">auth_session</span> dengan auto-reconnect aman (berhenti otomatis bila loggedOut).
+                3. Setelah terhubung, kirim pesan ke ruang chat <strong>Message Yourself (nomor sendiri)</strong> untuk langsung mencatat transaksi.
               </p>
             </div>
           </div>
@@ -477,7 +431,9 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
                   WhatsApp Aktif &amp; Siap Menerima Pesan
                 </p>
                 <p className="text-sm font-mono text-slate-800">
-                  {waStatus.connectedPhone ? formatPhoneLabel(waStatus.connectedPhone) : 'Perangkat Tertaut'}
+                  {waStatus.connectedPhone
+                    ? formatPhoneLabel(waStatus.connectedPhone)
+                    : 'Perangkat Tertaut'}
                 </p>
                 {waStatus.connectedName && (
                   <p className="text-xs text-slate-500">{waStatus.connectedName}</p>
@@ -491,7 +447,7 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
                   className="w-52 h-52 mx-auto rounded-lg border border-slate-200 bg-white p-2"
                 />
                 <p className="text-xs text-slate-600">
-                  Pindai QR ini melalui menu Perangkat Tertaut di WhatsApp
+                  Pindai QR ini melalui menu Perangkat Tertaut di WhatsApp Anda
                 </p>
               </div>
             ) : waStatus?.pairingCode ? (
@@ -523,9 +479,8 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
         </div>
       </div>
 
-      {/* Section 2 & 3 Grid: Whitelist + Cron Scheduler */}
+      {/* Section 2 & 3 Grid: Privacy & Parser + Daily Recap */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Whitelist & Self-Chat */}
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-lg bg-slate-100 flex items-center justify-center text-[#0F766E]">
@@ -533,64 +488,29 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                Whitelist &amp; Akses Multi-User
+                Privasi Sesi &amp; Mode Pencatatan
               </h2>
               <p className="text-xs text-slate-500">
-                Hanya nomor terdaftar yang diproses oleh bot WhatsApp.
+                Sesi WhatsApp Anda terisolasi penuh dan tidak membalas chat kontak lain maupun grup.
               </p>
             </div>
           </div>
 
-          <form onSubmit={handleAddWhitelist} className="flex gap-2">
-            <input
-              type="text"
-              value={newWhitelistNumber}
-              onChange={(e) => setNewWhitelistNumber(e.target.value)}
-              placeholder="Tambah nomor (contoh: 6281234567890)"
-              className="flex-1 h-10 px-3 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F766E]"
-            />
-            <button
-              type="submit"
-              disabled={busyAction !== null}
-              className="inline-flex items-center gap-1.5 px-4 h-10 text-xs font-medium text-white bg-[#0F766E] rounded-lg hover:bg-[#115E59] whitespace-nowrap disabled:opacity-50"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Tambah
-            </button>
-          </form>
-
-          <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-            {settings && settings.allowedNumbers.length > 0 ? (
-              settings.allowedNumbers.map((num) => (
-                <div
-                  key={num}
-                  className="px-3.5 py-2.5 flex items-center justify-between text-sm"
-                >
-                  <span className="font-mono tabular-nums text-slate-800">
-                    {formatPhoneLabel(num)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleRemoveWhitelist(num)}
-                    className="p-1 text-slate-400 hover:text-[#DC2626]"
-                    aria-label={`Hapus ${num}`}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))
-            ) : (
-              <div className="px-3.5 py-4 text-xs text-slate-500">
-                Daftar whitelist kosong — semua nomor chat pribadi saat ini diizinkan. Tambahkan nomor Anda untuk membatasi akses.
-              </div>
-            )}
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-3 text-xs text-slate-600 space-y-1">
+            <p className="font-medium text-slate-800">Nomor WhatsApp Terdaftar</p>
+            <p className="font-mono tabular-nums text-sm text-slate-900">
+              {formatPhoneLabel(userPhone)}
+            </p>
+            <p className="text-slate-500">
+              Bot hanya memproses pesan dari ruang Self-Chat (Message Yourself) atau dari nomor terdaftar Anda.
+            </p>
           </div>
 
           <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-4">
             <div>
               <p className="text-sm font-medium text-slate-900">Izinkan Self-Chat</p>
               <p className="text-xs text-slate-500">
-                Proses pesan yang dikirim ke ruang chat &ldquo;Message Yourself&rdquo; (nomor sendiri).
+                Proses pesan yang Anda kirim ke ruang chat &ldquo;Message Yourself&rdquo;.
               </p>
             </div>
             <button
@@ -648,7 +568,7 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
           </div>
         </div>
 
-        {/* Daily Recap Cron Scheduler */}
+        {/* Daily Recap Preferences */}
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-lg bg-slate-100 flex items-center justify-center text-[#0F766E]">
@@ -656,10 +576,10 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                Rekap Otomatis Harian (Cron)
+                Rekap Otomatis Harian
               </h2>
               <p className="text-xs text-slate-500">
-                Kirim ringkasan pengeluaran harian otomatis pada zona waktu {scheduler?.timezone ?? 'Asia/Jakarta'}.
+                Ringkasan pengeluaran harian otomatis pada zona waktu {scheduler?.timezone ?? 'Asia/Jakarta'}.
               </p>
             </div>
           </div>
@@ -707,7 +627,7 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
                 disabled={busyAction !== null}
                 className="px-4 h-10 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 whitespace-nowrap"
               >
-                Simpan Jadwal
+                Simpan
               </button>
             </div>
           </form>
@@ -722,7 +642,7 @@ export function WhatsAppSettingsView({ onStatusSynced }: WhatsAppSettingsViewPro
                   </span>
                 </>
               ) : (
-                'Belum ada riwayat pengiriman rekap pada sesi ini.'
+                'Kirim ringkasan hari ini ke WhatsApp & Simulator Anda sekarang.'
               )}
             </div>
             <button

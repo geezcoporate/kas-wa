@@ -26,6 +26,7 @@ export interface PublicUser {
   role: UserRole;
   whatsappPhone: string;
   emailVerified: boolean;
+  adminApproved: boolean;
   createdAt: string;
 }
 
@@ -48,6 +49,7 @@ export function toPublicUser(user: UserRecord): PublicUser {
     role: user.role,
     whatsappPhone: user.whatsappPhone,
     emailVerified: Boolean(user.emailVerified),
+    adminApproved: Boolean(user.adminApproved),
     createdAt: user.createdAt,
   };
 }
@@ -113,6 +115,7 @@ export function syncEnvSuperadmin(): void {
         passwordHash,
         role: 'SUPERADMIN',
         emailVerified: true,
+        adminApproved: true,
         updatedAt: now,
       })
       .where(eq(users.id, existing.id))
@@ -129,6 +132,7 @@ export function syncEnvSuperadmin(): void {
       role: 'SUPERADMIN',
       whatsappPhone: '',
       emailVerified: true,
+      adminApproved: true,
       createdAt: now,
       updatedAt: now,
     })
@@ -174,6 +178,7 @@ export function bootstrapFirstSuperadmin(input: {
       role: 'SUPERADMIN',
       whatsappPhone: normalizedPhone,
       emailVerified: true,
+      adminApproved: true,
       createdAt: now,
       updatedAt: now,
     })
@@ -221,6 +226,7 @@ export function authenticateBearerToken(rawToken: string): PublicUser | null {
 
   const user = db.select().from(users).where(eq(users.id, session.userId)).get();
   if (!user || !user.emailVerified) return null;
+  if (user.role !== 'SUPERADMIN' && !user.adminApproved) return null;
 
   return toPublicUser(user);
 }
@@ -302,6 +308,7 @@ export async function registerUser(input: {
       role: 'USER',
       whatsappPhone: normalizedPhone,
       emailVerified: false,
+      adminApproved: false,
       createdAt: now,
       updatedAt: now,
     })
@@ -470,11 +477,39 @@ export function loginWithPassword(
     );
   }
 
+  if (user.role !== 'SUPERADMIN' && !user.adminApproved) {
+    throw new AuthError(
+      'Email Anda sudah terkonfirmasi, namun akun Anda masih menunggu verifikasi dari Superadmin sebelum dapat digunakan dan scan WhatsApp.',
+      403,
+      'ACCOUNT_PENDING_APPROVAL'
+    );
+  }
+
   const token = createSessionForUser(user.id);
   return {
     user: toPublicUser(user),
     token,
   };
+}
+
+export function getUserById(userId: number): PublicUser | null {
+  const row = db.select().from(users).where(eq(users.id, userId)).get();
+  return row ? toPublicUser(row) : null;
+}
+
+export function syncUserWhatsAppPhoneIfEmpty(userId: number, phone: string): void {
+  const normalized = normalizePhoneNumber(phone);
+  if (!normalized) return;
+  const user = db.select().from(users).where(eq(users.id, userId)).get();
+  if (!user || user.whatsappPhone) return;
+
+  const conflict = db.select().from(users).where(eq(users.whatsappPhone, normalized)).get();
+  if (conflict && conflict.id !== userId) return;
+
+  db.update(users)
+    .set({ whatsappPhone: normalized, updatedAt: new Date().toISOString() })
+    .where(eq(users.id, userId))
+    .run();
 }
 
 // --- Superadmin User Management ---
@@ -491,6 +526,7 @@ export function adminCreateUser(input: {
   role: UserRole;
   whatsappPhone?: string;
   emailVerified?: boolean;
+  adminApproved?: boolean;
 }): PublicUser {
   const email = normalizeEmail(input.email);
   const existing = db.select().from(users).where(eq(users.email, email)).get();
@@ -522,6 +558,7 @@ export function adminCreateUser(input: {
       role: input.role,
       whatsappPhone: normalizedPhone,
       emailVerified: input.emailVerified ?? true,
+      adminApproved: input.role === 'SUPERADMIN' ? true : (input.adminApproved ?? true),
       createdAt: now,
       updatedAt: now,
     })
@@ -545,6 +582,7 @@ export function adminUpdateUser(
     role: UserRole;
     whatsappPhone: string;
     emailVerified: boolean;
+    adminApproved: boolean;
     password: string;
   }>
 ): PublicUser {
@@ -562,12 +600,18 @@ export function adminUpdateUser(
   }
   if (updates.role !== undefined) {
     nextValues.role = updates.role;
+    if (updates.role === 'SUPERADMIN') {
+      nextValues.adminApproved = true;
+    }
   }
   if (updates.whatsappPhone !== undefined) {
     nextValues.whatsappPhone = normalizePhoneNumber(updates.whatsappPhone);
   }
   if (updates.emailVerified !== undefined) {
     nextValues.emailVerified = updates.emailVerified;
+  }
+  if (updates.adminApproved !== undefined) {
+    nextValues.adminApproved = updates.adminApproved;
   }
   if (updates.password !== undefined && updates.password.length >= 6) {
     nextValues.passwordHash = hashPassword(updates.password);
@@ -579,6 +623,11 @@ export function adminUpdateUser(
     .where(eq(users.id, userId))
     .returning()
     .get();
+
+  // Immediately revoke active login sessions if Superadmin disables or unverifies the account
+  if (updates.adminApproved === false || updates.emailVerified === false) {
+    db.delete(sessions).where(eq(sessions.userId, userId)).run();
+  }
 
   return toPublicUser(updated);
 }

@@ -368,6 +368,10 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                 />
               </div>
 
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Setelah konfirmasi email via SMTP, akun Anda perlu disetujui oleh Superadmin terlebih dahulu sebelum dapat login dan scan WhatsApp.
+              </p>
+
               <button
                 type="submit"
                 disabled={busy}

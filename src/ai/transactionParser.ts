@@ -216,9 +216,13 @@ export async function parseNaturalLanguageTransaction(text: string): Promise<Par
   const now = new Date();
   const todayKey = getDateKeyInTimezone(now);
   const nowWibIso = toWibIsoString(now);
+  const todayWeekday = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    weekday: 'long',
+  }).format(now);
 
   const systemInstruction = `Kamu adalah asisten ekstraksi transaksi keuangan berbahasa Indonesia yang sangat akurat untuk bot WhatsApp bernama KasWA.
-Waktu referensi saat ini (WIB / Asia/Jakarta): ${nowWibIso} (Tanggal hari ini: ${todayKey}).
+Waktu referensi saat ini (WIB / Asia/Jakarta): ${nowWibIso} (Hari ini: ${todayWeekday}, ${todayKey}).
 
 Aturan penting:
 1. Konversi singkatan nominal Indonesia ke angka utuh Rupiah:
@@ -226,7 +230,7 @@ Aturan penting:
    - "jt", "juta" -> x 1.000.000 (contoh: 8.5jt = 8500000, 1,2 juta = 1200000)
    - Titik sebagai pemisah ribuan di Indonesia: "300.000" = 300000, "1.250.000" = 1250000
    - Bahasa gaul: "goceng" = 5000, "ceban" = 10000, "goban" = 50000, "cepek" = 100000
-2. Jika menyebut waktu relatif ("kemarin", "2 hari lalu", "lusa kemarin", "minggu lalu"), hitung tanggal ISO akurat terhadap ${todayKey} dengan offset +07:00. Jika tidak menyebut tanggal, gunakan ${nowWibIso}.
+2. Jika menyebut waktu relatif ("kemarin", "2 hari lalu", "lusa kemarin", "minggu lalu", atau nama hari seperti "hari sabtu kemarin", "senin lalu", "jumat kemarin"), hitung tanggal ISO akurat terhadap ${todayWeekday} ${todayKey} dengan offset +07:00. Jika tidak menyebut tanggal, gunakan ${nowWibIso}.
 3. Jika metode pembayaran tidak disebutkan, isi "Lainnya". Jika disebut spesifik seperti "qris bca", "cash", "tunai", "gopay", "ovo", "dana", "transfer mandiri", rapikan kapitalisasinya (misal "QRIS BCA", "Cash", "GoPay").
 4. Bedakan INCOME (gaji, bonus, dapat uang, jual, proyek cair, transfer masuk, refund) dan EXPENSE (makan, beli, bayar, kopi, bensin, parkir, langganan, belanja, tagihan).
 5. Jika pesan bukan transaksi keuangan (misalnya sekadar "halo", "tes", "apa kabar", atau tidak punya nominal), set is_transaction = false dan isi field reason dengan balasan ramah singkat.`;

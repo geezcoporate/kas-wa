@@ -6,7 +6,7 @@ RUN apk add --no-cache python3 make g++ tzdata
 ENV TZ=Asia/Jakarta
 
 COPY package*.json ./
-RUN npm ci
+RUN npm install
 
 COPY . .
 RUN npm run build

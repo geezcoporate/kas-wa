@@ -260,17 +260,91 @@ const SLANG_AMOUNTS: Array<{ regex: RegExp; amount: number }> = [
   { regex: /\bcepek\b/i, amount: 100_000 },
 ];
 
+const INDONESIAN_WEEKDAYS: Record<string, number> = {
+  minggu: 0,
+  ahad: 0,
+  senin: 1,
+  selasa: 2,
+  rabu: 3,
+  kamis: 4,
+  jumat: 5,
+  "jum'at": 5,
+  'jum’at': 5,
+  sabtu: 6,
+};
+
+const INDONESIAN_MONTHS: Record<string, number> = {
+  jan: 1,
+  januari: 1,
+  feb: 2,
+  februari: 2,
+  mar: 3,
+  maret: 3,
+  apr: 4,
+  april: 4,
+  mei: 5,
+  jun: 6,
+  juni: 6,
+  jul: 7,
+  juli: 7,
+  agu: 8,
+  ags: 8,
+  agustus: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  okt: 10,
+  oktober: 10,
+  nov: 11,
+  november: 11,
+  des: 12,
+  desember: 12,
+};
+
+function getTodayWibParts(): { year: number; month: number; day: number; dow: number } {
+  const todayKey = getDateKeyInTimezone(new Date());
+  const [y, m, d] = todayKey.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return { year: y, month: m, day: d, dow };
+}
+
 function shiftDateDays(daysDelta: number): string {
-  const now = new Date();
-  const target = new Date(now.getTime() + daysDelta * 24 * 60 * 60 * 1000);
-  const dateKey = getDateKeyInTimezone(target);
-  return `${dateKey}T12:00:00+07:00`;
+  const { year, month, day } = getTodayWibParts();
+  const shifted = new Date(Date.UTC(year, month - 1, day + daysDelta));
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}T12:00:00+07:00`;
+}
+
+function resolvePastWeekday(dayNameRaw: string): string {
+  const key = dayNameRaw.toLowerCase();
+  const targetDow = INDONESIAN_WEEKDAYS[key];
+  const { dow: todayDow } = getTodayWibParts();
+  let diff = (todayDow - targetDow + 7) % 7;
+  if (diff === 0) diff = 7; // "sabtu kemarin" on a Saturday means last week's Saturday
+  return shiftDateDays(-diff);
 }
 
 function extractRelativeDate(text: string): { iso: string; remainingText: string } {
   const nowIso = toWibIsoString(new Date());
 
-  // "2 hari lalu" / "3 hari yang lalu"
+  // 1. Named weekdays with relative qualifiers:
+  //    "hari sabtu kemarin", "sabtu lalu", "hari minggu kemarin", "hari minggu lalu", "pas hari jumat"
+  const weekdayMatch = text.match(
+    /\b(?:(?:pas|waktu|pada)\s+)?(?:hari\s+)?(senin|selasa|rabu|kamis|jum['’]?at|sabtu|ahad)\s+(?:kemarin|kmrn|kemaren|lalu|yang\s+lalu|tadi)\b|\b(?:(?:pas|waktu|pada)\s+)?hari\s+(minggu|senin|selasa|rabu|kamis|jum['’]?at|sabtu|ahad)(?:\s+(?:kemarin|kmrn|kemaren|lalu|yang\s+lalu))?\b|\b(minggu)\s+(?:kemarin|kmrn|kemaren)\b/i
+  );
+  if (weekdayMatch) {
+    const matchedDay = weekdayMatch[1] || weekdayMatch[2] || weekdayMatch[3];
+    if (matchedDay) {
+      return {
+        iso: resolvePastWeekday(matchedDay),
+        remainingText: text.replace(weekdayMatch[0], ' '),
+      };
+    }
+  }
+
+  // 2. "2 hari lalu" / "3 hari yang lalu"
   const daysAgoMatch = text.match(/\b(\d{1,2})\s+hari\s+(?:yang\s+)?lalu\b/i);
   if (daysAgoMatch) {
     const days = Number.parseInt(daysAgoMatch[1], 10);
@@ -282,6 +356,7 @@ function extractRelativeDate(text: string): { iso: string; remainingText: string
     }
   }
 
+  // 3. "kemarin lusa" / "lusa kemarin"
   const lusaKemarin = text.match(/\b(?:kemarin\s+lusa|lusa\s+kemarin)\b/i);
   if (lusaKemarin) {
     return {
@@ -290,6 +365,7 @@ function extractRelativeDate(text: string): { iso: string; remainingText: string
     };
   }
 
+  // 4. "kemarin" / "kmrn" / "kemaren"
   const kemarin = text.match(/\b(?:kemarin|kmrn|kemaren)\b/i);
   if (kemarin) {
     return {
@@ -298,7 +374,8 @@ function extractRelativeDate(text: string): { iso: string; remainingText: string
     };
   }
 
-  const mingguLalu = text.match(/\bminggu\s+lalu\b/i);
+  // 5. "minggu lalu" / "pekan lalu" (7 days ago)
+  const mingguLalu = text.match(/\b(?:minggu|pekan)\s+lalu\b/i);
   if (mingguLalu) {
     return {
       iso: shiftDateDays(-7),
@@ -306,16 +383,61 @@ function extractRelativeDate(text: string): { iso: string; remainingText: string
     };
   }
 
+  // 6. Explicit Indonesian date with month name: "tgl 5 des", "5 desember", "5 des 2026"
+  const monthNamesPattern = Object.keys(INDONESIAN_MONTHS).join('|');
+  const namedDateMatch = text.match(
+    new RegExp(
+      `\\b(?:(?:tgl|tanggal)\\s+)?(\\d{1,2})\\s+(${monthNamesPattern})(?:\\s+(\\d{4}))?\\b`,
+      'i'
+    )
+  );
+  if (namedDateMatch) {
+    const { year: curYear } = getTodayWibParts();
+    const day = Number.parseInt(namedDateMatch[1], 10);
+    const month = INDONESIAN_MONTHS[namedDateMatch[2].toLowerCase()];
+    const year = namedDateMatch[3] ? Number.parseInt(namedDateMatch[3], 10) : curYear;
+    if (month && day >= 1 && day <= 31) {
+      const maxDay = new Date(year, month, 0).getDate();
+      const clampedDay = String(Math.min(day, maxDay)).padStart(2, '0');
+      const paddedMonth = String(month).padStart(2, '0');
+      return {
+        iso: `${year}-${paddedMonth}-${clampedDay}T12:00:00+07:00`,
+        remainingText: text.replace(namedDateMatch[0], ' '),
+      };
+    }
+  }
+
+  // 7. Numeric date DD/MM or DD/MM/YYYY or DD-MM-YYYY
+  const numericDateMatch = text.match(
+    /\b(?:(?:tgl|tanggal)\s+)?(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{4}))?\b/i
+  );
+  if (numericDateMatch) {
+    const { year: curYear } = getTodayWibParts();
+    const day = Number.parseInt(numericDateMatch[1], 10);
+    const month = Number.parseInt(numericDateMatch[2], 10);
+    const year = numericDateMatch[3] ? Number.parseInt(numericDateMatch[3], 10) : curYear;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const maxDay = new Date(year, month, 0).getDate();
+      const clampedDay = String(Math.min(day, maxDay)).padStart(2, '0');
+      const paddedMonth = String(month).padStart(2, '0');
+      return {
+        iso: `${year}-${paddedMonth}-${clampedDay}T12:00:00+07:00`,
+        remainingText: text.replace(numericDateMatch[0], ' '),
+      };
+    }
+  }
+
+  // 8. Day of current month: "tgl 5" / "tanggal 12"
   const tglMatch = text.match(/\b(?:tgl|tanggal)\s+(\d{1,2})\b/i);
   if (tglMatch) {
     const day = Number.parseInt(tglMatch[1], 10);
     if (day >= 1 && day <= 31) {
-      const todayKey = getDateKeyInTimezone(new Date());
-      const [y, m] = todayKey.split('-');
-      const maxDay = new Date(Number(y), Number(m), 0).getDate();
+      const { year, month } = getTodayWibParts();
+      const maxDay = new Date(year, month, 0).getDate();
       const clampedDay = String(Math.min(day, maxDay)).padStart(2, '0');
+      const paddedMonth = String(month).padStart(2, '0');
       return {
-        iso: `${y}-${m}-${clampedDay}T12:00:00+07:00`,
+        iso: `${year}-${paddedMonth}-${clampedDay}T12:00:00+07:00`,
         remainingText: text.replace(tglMatch[0], ' '),
       };
     }
